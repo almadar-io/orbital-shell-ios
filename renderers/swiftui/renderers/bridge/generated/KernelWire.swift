@@ -95,7 +95,6 @@ struct KernelDispatchWire: Codable {
     let alreadyDelivered: [KernelTupleStringString]
     let awaiting: [KernelAwaitingTrait]
     var statefulLeg: KernelStatefulLegWire? = nil
-    let foldSeeded: [String]
 }
 
 struct KernelEmittedEvent: Codable {
@@ -126,6 +125,7 @@ struct KernelEventRequest: Codable {
     var crumb: String? = nil
     var residence: KernelLegResidence? = nil
     var framesSince: UInt64? = nil
+    let framesProtocol: UInt8
     var heldPayload: UInt64? = nil
 }
 
@@ -153,6 +153,7 @@ struct KernelFiredTick: Codable {
 
 struct KernelFrameDelta: Codable {
     var session: String? = nil
+    var epoch: KernelFrameEpoch? = nil
     let from: UInt64
     let to: UInt64
     let ops: [AnyCodable]
@@ -179,6 +180,11 @@ struct KernelFrameDispatch: Codable {
         try own.encode(trait, forKey: .trait)
         try dispatch.encode(to: encoder)
     }
+}
+
+struct KernelFrameEpoch: Codable {
+    let boot: UInt64
+    let life: UInt32
 }
 
 struct KernelFrameIdentity: Codable {
