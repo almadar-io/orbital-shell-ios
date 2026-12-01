@@ -125,7 +125,7 @@ struct KernelEventRequest: Codable {
     var crumb: String? = nil
     var residence: KernelLegResidence? = nil
     var framesSince: UInt64? = nil
-    let framesProtocol: UInt8
+    var framesProtocol: UInt8? = nil
     var heldPayload: UInt64? = nil
 }
 
