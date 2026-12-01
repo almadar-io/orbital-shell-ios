@@ -2,7 +2,7 @@
 
 # orbital-shell-ios
 
-**The native iOS shell: generates an Xcode project (SwiftUI) from a compiled Orbital program.**
+**The native iOS shell: generates an Xcode project from a compiled Orbital program, its UI Rasm drawn natively on the GPU (Metal).**
 
 [![CI](https://github.com/almadar-io/orbital-shell-ios/actions/workflows/ci.yml/badge.svg)](https://github.com/almadar-io/orbital-shell-ios/actions/workflows/ci.yml) [![License: BUSL-1.1](https://img.shields.io/badge/license-BUSL--1.1-blue)](LICENSE)
 
@@ -10,7 +10,7 @@
 
 <p align="center"><sub>Part of <a href="https://github.com/almadar-io/orb"><b>Orb</b></a>: a programming language of composable state machines. <a href="https://orb.almadar.io">orb.almadar.io</a></sub></p>
 
-The iOS shell turns a compiled Orbital program into a SwiftUI app project. It carries the iOS project template and the generated SwiftUI renderer pack, and links the Almadar kernel and canvas as a static library.
+The iOS shell turns a compiled Orbital program into an iOS app project whose UI is Rasm, drawn natively on the GPU through `orbital-canvas` (`orb compile --shell ios --renderer native-gpu`). The SwiftUI renderer pack below (still the default renderer) has limited support and may be retired. It carries the iOS project template and the generated SwiftUI renderer pack, and links the Almadar kernel and canvas as a static library.
 
 ## Where this fits
 
