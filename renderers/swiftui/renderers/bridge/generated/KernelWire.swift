@@ -127,6 +127,7 @@ struct KernelEventRequest: Codable {
     var framesSince: UInt64? = nil
     var framesProtocol: UInt8? = nil
     var heldPayload: UInt64? = nil
+    var askedUnder: UInt64? = nil
 }
 
 struct KernelEventResponse: Codable {
@@ -247,6 +248,10 @@ enum KernelLifecycleEvent: String, Codable {
 struct KernelMountSeed: Codable {
     let trait: String
     let event: KernelLifecycleEvent
+}
+
+struct KernelRefusalWire: Codable {
+    var ended: String? = nil
 }
 
 enum KernelRepaintReason: String, Codable {

@@ -100,8 +100,8 @@ class OrbitalAPI {
             do {
                 if let status = (httpResponse as? HTTPURLResponse)?.statusCode {
                     let refusal = try OrbitalKernel.refusalOfAnswer(status: status, body: json)
-                    if refusal.sessionEnded {
-                        completion(.failure(OrbitalSessionEnded(reason: refusal.reason ?? "the session ended")))
+                    if let reason = refusal.ended {
+                        completion(.failure(OrbitalSessionEnded(reason: reason)))
                         return
                     }
                 }
