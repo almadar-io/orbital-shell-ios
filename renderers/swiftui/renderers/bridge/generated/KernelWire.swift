@@ -158,6 +158,7 @@ struct KernelFrameDelta: Codable {
     let ops: [AnyCodable]
     var identity: KernelFrameIdentity? = nil
     var theme: KernelFrameTheme? = nil
+    var locale: KernelFrameLocale? = nil
 }
 
 struct KernelFrameDispatch: Codable {
@@ -183,6 +184,10 @@ struct KernelFrameDispatch: Codable {
 
 struct KernelFrameIdentity: Codable {
     var user: AnyCodable? = nil
+}
+
+struct KernelFrameLocale: Codable {
+    var code: String? = nil
 }
 
 struct KernelFrameTheme: Codable {
@@ -378,4 +383,5 @@ enum KernelTransitionRejectionCode: String, Codable {
     case clientCircuitStateRefused = "client-circuit-state-refused"
     case repaintFailed = "repaint-failed"
     case cascadeCapped = "cascade-capped"
+    case notClientSendable = "not-client-sendable"
 }
