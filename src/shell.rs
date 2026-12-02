@@ -534,6 +534,21 @@ mod tests {
     }
 
     #[test]
+    fn template_declares_the_app_origin_the_sign_in_reads_its_auth_declaration_from() {
+        let plist = template_file("Info.plist");
+        let project = template_file("project.yml");
+        let build = template_file("orb-build.sh");
+        assert!(plist.contains("<key>OrbitalAppOrigin</key>\n    <string>${ORBITAL_APP_ORIGIN}</string>"));
+        assert!(project.contains("ORBITAL_APP_ORIGIN: \"\""));
+        assert!(project.contains("OrbitalAppOrigin: $(ORBITAL_APP_ORIGIN)"));
+        assert!(build.contains("\"ORBITAL_APP_ORIGIN=${ORBITAL_APP_ORIGIN:-}\""));
+        assert!(
+            plist.contains("<key>OrbitalFirebaseApiKey</key>"),
+            "control: the Firebase declaration stays beside it"
+        );
+    }
+
+    #[test]
     fn orb_build_delegates_device_lifecycle_to_the_shared_script() {
         let build = template_file("orb-build.sh");
         assert!(build.contains("ios-device.sh"));

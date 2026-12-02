@@ -3821,6 +3821,19 @@ mod tests {
     }
 
     #[test]
+    fn native_sign_in_reads_the_auth_declaration_of_the_build_declared_app_origin() {
+        let content = generate_view_model_file(&OirModule::new("TestApp", "1.0.0")).content;
+        let make = content.find("static func makeAuth() -> OrbitalAuth {").expect("makeAuth missing");
+        let body = &content[make..make + content[make..].find("\n    }\n").unwrap()];
+        assert!(body.contains(r#"Bundle.main.object(forInfoDictionaryKey: "OrbitalAppOrigin") as? String"#));
+        assert!(body.contains("appOrigin: appOrigin"));
+        assert!(
+            body.contains("config: OrbitalAuthConfig.declared(info: info, emulatorOverride: emulatorOverride)"),
+            "control: the Firebase config is still passed for a 404 declaration"
+        );
+    }
+
+    #[test]
     fn native_sign_in_emulator_override_is_debug_only() {
         let content = generate_view_model_file(&OirModule::new("TestApp", "1.0.0")).content;
         let at = content

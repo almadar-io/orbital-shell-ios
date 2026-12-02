@@ -29,6 +29,7 @@ targets:
         ORBITAL_FIREBASE_API_KEY: ""
         ORBITAL_FIREBASE_PROJECT_ID: ""
         ORBITAL_AUTH_EMULATOR_HOST: ""
+        ORBITAL_APP_ORIGIN: ""
     info:
       path: Info.plist
       properties:
@@ -39,6 +40,7 @@ targets:
         OrbitalFirebaseApiKey: $(ORBITAL_FIREBASE_API_KEY)
         OrbitalFirebaseProjectId: $(ORBITAL_FIREBASE_PROJECT_ID)
         OrbitalAuthEmulatorHost: $(ORBITAL_AUTH_EMULATOR_HOST)
+        OrbitalAppOrigin: $(ORBITAL_APP_ORIGIN)
   {{APP_CLASS_NAME}}Tests:
     type: bundle.unit-test
     platform: iOS

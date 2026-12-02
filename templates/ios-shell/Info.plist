@@ -22,6 +22,8 @@
     <string>1</string>
     <key>OrbitalAuthEmulatorHost</key>
     <string>${ORBITAL_AUTH_EMULATOR_HOST}</string>
+    <key>OrbitalAppOrigin</key>
+    <string>${ORBITAL_APP_ORIGIN}</string>
     <key>OrbitalFirebaseApiKey</key>
     <string>${ORBITAL_FIREBASE_API_KEY}</string>
     <key>OrbitalFirebaseProjectId</key>

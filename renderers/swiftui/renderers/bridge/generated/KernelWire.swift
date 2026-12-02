@@ -394,4 +394,5 @@ enum KernelTransitionRejectionCode: String, Codable {
     case clientCircuitStateRefused = "client-circuit-state-refused"
     case repaintFailed = "repaint-failed"
     case cascadeCapped = "cascade-capped"
+    case notClientSendable = "not-client-sendable"
 }
