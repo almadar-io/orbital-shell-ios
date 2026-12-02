@@ -27,6 +27,39 @@ struct OrbitalAuthConfig: Equatable {
     }
 }
 
+/// The publisher's `/__/auth.json` when the app signs in on our own issuer.
+struct OrbitalIssuerConfig: Equatable {
+    let issuer: String
+    let app: String
+    let googleClientId: String
+
+    var origin: String { issuer.hasSuffix("/") ? String(issuer.dropLast()) : issuer }
+}
+
+/// What `<app origin>/__/auth.json` selects: a 200 is the issuer, a 404 is Firebase; anything else is an error, never a fallback.
+enum OrbitalAuthDeclaration: Equatable {
+    case issuer(OrbitalIssuerConfig)
+    case firebase
+
+    static func read(appOrigin: String, transport: AuthTransport) async throws -> OrbitalAuthDeclaration {
+        let trimmed = appOrigin.hasSuffix("/") ? String(appOrigin.dropLast()) : appOrigin
+        guard let url = URL(string: "\(trimmed)/__/auth.json") else { throw OrbitalAuthError.malformedResponse("url") }
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        let (data, status) = try await transport.send(request)
+        if status == 404 { return .firebase }
+        guard (200..<300).contains(status) else { throw OrbitalAuthError.provider("auth/internal-error") }
+        guard let parsed = try? JSONDecoder().decode(AnyCodable.self, from: data), parsed.dictValue != nil else {
+            throw OrbitalAuthError.malformedResponse("/__/auth.json is not a JSON object")
+        }
+        func field(_ name: String) throws -> String {
+            guard let value = parsed[name]?.stringValue, !value.isEmpty else { throw OrbitalAuthError.malformedResponse("/__/auth.json has no \(name)") }
+            return value
+        }
+        return .issuer(OrbitalIssuerConfig(issuer: try field("issuer"), app: try field("app"), googleClientId: try field("googleClientId")))
+    }
+}
+
 struct OrbitalAuthSession: Codable, Equatable {
     let idToken: String
     let refreshToken: String
@@ -105,6 +138,7 @@ struct KeychainSessionStore: AuthSessionStore {
 /// reports each change; it never routes, hides or gates anything from auth state.
 final class OrbitalAuth: @unchecked Sendable {
     private let config: OrbitalAuthConfig?
+    private let issuer: OrbitalIssuerConfig?
     private let transport: AuthTransport
     private let store: AuthSessionStore
     private let now: () -> Date
@@ -123,15 +157,17 @@ final class OrbitalAuth: @unchecked Sendable {
     var onChange: ((OrbitalAuthSession?) -> Void)?
 
     init(config: OrbitalAuthConfig?, transport: AuthTransport = URLSessionAuthTransport(), store: AuthSessionStore, now: @escaping () -> Date = Date.init,
-         sleep: @escaping (TimeInterval) async throws -> Void = { try await Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000)) }) {
+         sleep: @escaping (TimeInterval) async throws -> Void = { try await Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000)) },
+         issuer: OrbitalIssuerConfig? = nil) {
         self.config = config
+        self.issuer = issuer
         self.transport = transport
         self.store = store
         self.now = now
         self.sleep = sleep
     }
 
-    var isConfigured: Bool { config != nil }
+    var isConfigured: Bool { config != nil || issuer != nil }
 
     func loadStoredSession() {
         guard let data = store.read(), let stored = try? JSONDecoder().decode(OrbitalAuthSession.self, from: data) else { return }
@@ -139,13 +175,46 @@ final class OrbitalAuth: @unchecked Sendable {
     }
 
     func signIn(email: String, password: String) async throws {
+        if let issuer = issuer {
+            try await issuerSession(issuer, "/v1/password/sign-in", ["app": .string(issuer.app), "email": .string(email), "password": .string(password)])
+            return
+        }
         let config = try requireConfig()
         let body = AnyCodable.dict(["email": .string(email), "password": .string(password), "returnSecureToken": .bool(true)])
         let reply = try await post("\(config.identityToolkitBase)/accounts:signInWithPassword?key=\(config.apiKey)", body)
         adopt(try Self.session(fromSignInReply: reply, now: now()), persist: true)
     }
 
+    func signUp(email: String, password: String, name: String? = nil) async throws {
+        let issuer = try requireIssuer()
+        var body: [String: AnyCodable] = ["app": .string(issuer.app), "email": .string(email), "password": .string(password)]
+        if let name = name { body["name"] = .string(name) }
+        try await issuerSession(issuer, "/v1/password/sign-up", body)
+    }
+
+    /// `googleIdToken` is the Google ID token the native Google sign-in yielded.
+    func signIn(googleIdToken: String) async throws {
+        let issuer = try requireIssuer()
+        try await issuerSession(issuer, "/v1/google", ["app": .string(issuer.app), "idToken": .string(googleIdToken)])
+    }
+
+    func sendSignInLink(email: String, continueUrl: String) async throws {
+        let issuer = try requireIssuer()
+        _ = try await issuerPost(issuer, "/v1/link/send", ["app": .string(issuer.app), "email": .string(email), "continueUrl": .string(continueUrl)])
+    }
+
+    func signIn(email: String, linkCode: String) async throws {
+        let issuer = try requireIssuer()
+        try await issuerSession(issuer, "/v1/link/complete", ["app": .string(issuer.app), "email": .string(email), "code": .string(linkCode)])
+    }
+
+    func completePasswordSet(email: String, code: String, password: String) async throws {
+        let issuer = try requireIssuer()
+        try await issuerSession(issuer, "/v1/password/set", ["app": .string(issuer.app), "email": .string(email), "code": .string(code), "password": .string(password)])
+    }
+
     func signIn(customToken: String) async throws {
+        if issuer != nil { throw OrbitalAuthError.provider("auth/operation-not-allowed") }
         let config = try requireConfig()
         let body = AnyCodable.dict(["token": .string(customToken), "returnSecureToken": .bool(true)])
         let reply = try await post("\(config.identityToolkitBase)/accounts:signInWithCustomToken?key=\(config.apiKey)", body)
@@ -155,6 +224,10 @@ final class OrbitalAuth: @unchecked Sendable {
     /// Refreshes the ID token when fewer than `margin` seconds remain.
     func refreshIfNeeded(margin: TimeInterval = 60) async throws {
         guard let held = session, held.expiresAt.timeIntervalSince(now()) <= margin else { return }
+        if let issuer = issuer {
+            try await issuerSession(issuer, "/v1/refresh", ["app": .string(issuer.app), "refreshToken": .string(held.refreshToken)])
+            return
+        }
         let config = try requireConfig()
         let body = AnyCodable.dict(["grant_type": .string("refresh_token"), "refresh_token": .string(held.refreshToken)])
         let reply = try await post("\(config.secureTokenBase)/token?key=\(config.apiKey)", body)
@@ -162,6 +235,15 @@ final class OrbitalAuth: @unchecked Sendable {
               let expiresIn = reply["expires_in"]?.doubleValue else { throw OrbitalAuthError.malformedResponse("token refresh") }
         let uid = try Self.claims(ofIdToken: idToken)["sub"]?.stringValue ?? held.uid
         adopt(OrbitalAuthSession(idToken: idToken, refreshToken: refreshToken, expiresAt: now().addingTimeInterval(expiresIn), uid: uid), persist: true)
+    }
+
+    /// Signs out locally, then revokes the refresh token at the issuer; the local sign-out stands even when the revocation fails.
+    func revokeAndSignOut() async throws {
+        let held = session
+        signOut()
+        if let issuer = issuer, let held = held {
+            do { _ = try await issuerPost(issuer, "/v1/sign-out", ["refreshToken": .string(held.refreshToken)]) } catch let failure as IssuerRejection { throw OrbitalAuthError.provider(failure.code) }
+        }
     }
 
     func signOut() {
@@ -172,6 +254,53 @@ final class OrbitalAuth: @unchecked Sendable {
         lock.unlock()
         store.delete()
         onChange?(nil)
+    }
+
+    private func requireIssuer() throws -> OrbitalIssuerConfig {
+        guard let issuer = issuer else { throw OrbitalAuthError.notConfigured }
+        return issuer
+    }
+
+    private struct IssuerRejection: Error {
+        let code: String
+        let status: Int
+    }
+
+    private static let issuerErrorCodes: [String: String] = [
+        "wrong-credentials": "auth/invalid-credential",
+        "password-reset-required": "auth/password-reset-required",
+        "email-taken": "auth/email-already-in-use",
+        "invalid-refresh-token": "auth/invalid-refresh-token",
+    ]
+
+    private func issuerSession(_ issuer: OrbitalIssuerConfig, _ path: String, _ body: [String: AnyCodable]) async throws {
+        do {
+            let reply = try await issuerPost(issuer, path, body)
+            adopt(try Self.session(fromSignInReply: reply, now: now()), persist: true)
+        } catch let failure as IssuerRejection {
+            if path == "/v1/refresh" && failure.status == 401 { signOut() }
+            throw OrbitalAuthError.provider(failure.code)
+        }
+    }
+
+    private func issuerPost(_ issuer: OrbitalIssuerConfig, _ path: String, _ body: [String: AnyCodable]) async throws -> AnyCodable {
+        guard let url = URL(string: "\(issuer.origin)\(path)") else { throw OrbitalAuthError.malformedResponse("url") }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(AnyCodable.dict(body))
+        let data: Data
+        let status: Int
+        do { (data, status) = try await transport.send(request) } catch { throw OrbitalAuthError.provider("auth/network-request-failed") }
+        let reply = try? JSONDecoder().decode(AnyCodable.self, from: data)
+        guard (200..<300).contains(status) else {
+            let name = reply?["error"]?.stringValue ?? "status-\(status)"
+            let linkStep = path == "/v1/link/complete" || path == "/v1/password/set"
+            let code = Self.issuerErrorCodes[name] ?? (linkStep && status < 500 ? "auth/invalid-action-code" : status >= 500 ? "auth/internal-error" : "auth/\(name)")
+            throw IssuerRejection(code: code, status: status)
+        }
+        guard let reply = reply else { throw OrbitalAuthError.malformedResponse("non-JSON body (\(status))") }
+        return reply
     }
 
     private func requireConfig() throws -> OrbitalAuthConfig {
