@@ -91,6 +91,9 @@ class OrbitalViewModel: ObservableObject {
     /// web bridge's `crypto.randomUUID()` (`useOrbitalBridge.ts`).
     private let clientId = UUID().uuidString
     private var didStart = false
+    /// The traits this client INITed, per owning orbital, and the route it last opened: what the kernel sets the session up from when the host ends it (EXEC-DIST-9).
+    private var mountedSeeds: [String: [String]] = [:]
+    private var openedRoute: String?
     private var didInitAllTraits = false
     private var liveSubscription: LivePushSubscription?
     /// Drives the kernel's tick clock once per display refresh; nil when the schema declares no ticks.
@@ -327,6 +330,20 @@ class OrbitalViewModel: ObservableObject {
                     OrbitalViewModel.eventLog.error("kernel snapshot failed: \(String(describing: error), privacy: .public)")
                     self.alertMessage = String(describing: error)
                 }
+                if let json = json {
+                    self.api.register(schemaJSON: json) { result in
+                        DispatchQueue.main.async {
+                            switch result {
+                            case .success(let answer):
+                                do { try kernel.declareTopology(registerAnswerJSON: answer) } catch {
+                                    OrbitalViewModel.eventLog.error("the host's register answer was not taken: \(String(describing: error), privacy: .public)")
+                                }
+                            case .failure(let error):
+                                OrbitalViewModel.eventLog.error("register failed: \(String(describing: error), privacy: .public)")
+                            }
+                        }
+                    }
+                }
                 self.restoreSession()
                 self.openLivePush()
                 self.initAllTraits()
@@ -454,6 +471,7 @@ class OrbitalViewModel: ObservableObject {
     /// The ONE navigation entry: the kernel `navigate` effect and a renderer's NAVIGATE event both
     /// land here. A path no page declares renders nothing (`default: EmptyView()`) and is logged.
     func navigate(to path: String) {
+        openedRoute = path
         if !OrbitalViewModel.knownRoutes.contains(path) && path != OrbitalViewModel.hostSignInRoute {
             OrbitalViewModel.eventLog.error("navigate to undeclared route \(path, privacy: .public)")
             if let notFound = OrbitalViewModel.notFoundRoute {
@@ -539,6 +557,11 @@ class OrbitalViewModel: ObservableObject {
             return
         }
         OrbitalViewModel.eventLog.info("dispatch \(trait, privacy: .public) \(event, privacy: .public) mode=\(result.mode.rawValue, privacy: .public) states=\(result.response.states.keys.joined(separator: ","), privacy: .public) serverLegs=\(result.serverLegs.count, privacy: .public)")
+        if event == "INIT" {
+            var seeds = mountedSeeds[result.orbital] ?? []
+            if !seeds.contains(trait) { seeds.append(trait) }
+            mountedSeeds[result.orbital] = seeds
+        }
         fold(result: result, requestTrait: trait, entityId: entityId)
     }
 
@@ -575,17 +598,25 @@ class OrbitalViewModel: ObservableObject {
     /// is never re-dispatched here.
     private func fold(result: KernelDispatchResult, requestTrait: String, entityId: String?) {
         foldResponse(result.response)
-        let awaitToken = beginAwaiting(result.awaiting.flatMap(AwaitRenders.matching), legs: result.serverLegs.count)
+        guard let kernel = kernel else { return }
+        let plan: KernelPlannedDispatch
+        do {
+            plan = try kernel.planDispatch(result)
+        } catch {
+            alertMessage = String(describing: error)
+            return
+        }
+        let awaitToken = beginAwaiting(plan.awaiting.flatMap(AwaitRenders.matching), legs: plan.legs.count)
 
         switch result.mode {
         case .hybridClientOnly:
             // A `local` seed only carries a leg when its cascade reached a
-            // server-bound trait (a persistor); the kernel raised the pending
-            // count for it, so it is posted and applied/abandoned like any leg.
-            for routed in result.serverLegs {
-                let leg = routed.leg
+            // server-bound trait (a persistor); the kernel planned it, so it
+            // is posted and applied/abandoned like any leg.
+            for planned in plan.legs {
+                let leg = planned.leg
                 OrbitalViewModel.eventLog.info("posting cascade server leg for local seed \(requestTrait, privacy: .public) \(leg.event, privacy: .public)")
-                postServerLeg(leg, requestTrait: requestTrait, orbital: routed.orbital, alreadyDelivered: result.alreadyDelivered) { [weak self] outcome in
+                postServerLeg(planned, requestTrait: requestTrait) { [weak self] outcome in
                     self?.endAwaitingLeg(awaitToken)
                     if case .failed(let message) = outcome {
                         OrbitalViewModel.eventLog.error("hybridClientOnly cascade leg failed for \(requestTrait, privacy: .public): \(message, privacy: .public)")
@@ -594,9 +625,8 @@ class OrbitalViewModel: ObservableObject {
                 }
             }
         case .runtimeOptimistic:
-            for routed in result.serverLegs {
-                let leg = routed.leg
-                postServerLeg(leg, requestTrait: requestTrait, orbital: routed.orbital, alreadyDelivered: result.alreadyDelivered) { [weak self] outcome in
+            for planned in plan.legs {
+                postServerLeg(planned, requestTrait: requestTrait) { [weak self] outcome in
                     self?.endAwaitingLeg(awaitToken)
                     if case .failed(let message) = outcome {
                         self?.restoreOnServerFailure(message: message, trait: requestTrait, event: result.seed.event, entityId: entityId, snapshot: result.snapshot)
@@ -604,9 +634,9 @@ class OrbitalViewModel: ObservableObject {
                 }
             }
         case .persistedAwaited:
-            for routed in result.serverLegs {
-                let leg = routed.leg
-                postServerLeg(leg, requestTrait: requestTrait, orbital: routed.orbital, alreadyDelivered: result.alreadyDelivered) { [weak self] outcome in
+            for planned in plan.legs {
+                let leg = planned.leg
+                postServerLeg(planned, requestTrait: requestTrait) { [weak self] outcome in
                     self?.endAwaitingLeg(awaitToken)
                     if case .failed(let message) = outcome {
                         OrbitalViewModel.eventLog.error("persistedAwaited leg failed for \(requestTrait, privacy: .public): \(message, privacy: .public)")
@@ -674,13 +704,22 @@ class OrbitalViewModel: ObservableObject {
     /// `outcome` reports back so each mode in `fold` decides its own
     /// rollback/alert policy.
     private func postServerLeg(
-        _ leg: KernelServerLeg,
+        _ planned: KernelPlannedLeg,
         requestTrait: String,
-        orbital: String,
-        alreadyDelivered: [KernelTraitEventPair],
         outcome: @escaping (ServerLegOutcome) -> Void
     ) {
-        postAndApplyLeg(leg, requestTrait: requestTrait, orbital: orbital, alreadyDelivered: alreadyDelivered) { [weak self] result, owed in
+        guard let kernel = kernel else {
+            outcome(.failed("the kernel is not ready"))
+            return
+        }
+        let leg: KernelServerLeg
+        do {
+            leg = planned.keepsState ? planned.leg : try kernel.statefulLeg(planned.leg)
+        } catch {
+            outcome(.failed(String(describing: error)))
+            return
+        }
+        postAndApplyLeg(leg, requestTrait: requestTrait, orbital: planned.orbital, alreadyDelivered: planned.alreadyDelivered) { [weak self] result, owed in
             if case .failed = result {
                 outcome(result)
                 return
@@ -717,7 +756,7 @@ class OrbitalViewModel: ObservableObject {
         alreadyDelivered: [KernelTraitEventPair],
         outcome: @escaping (ServerLegOutcome, [KernelRoutedLeg]) -> Void
     ) {
-        api.postServerLeg(leg, orbital: orbital, requestTrait: requestTrait) { [weak self] result in
+        postReseeding(leg, orbital: orbital, requestTrait: requestTrait) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self = self, let kernel = self.kernel else { return }
                 switch result {
@@ -736,7 +775,7 @@ class OrbitalViewModel: ObservableObject {
                     }
                     self.foldResponse(applied.response)
                     if let resync = applied.resync {
-                        self.resyncFrames(resync, orbital: orbital, requestTrait: requestTrait, clientId: leg.clientId)
+                        self.resyncFrames(resync, orbital: orbital, requestTrait: requestTrait)
                     }
                     OrbitalViewModel.eventLog.info("applied server response for \(requestTrait, privacy: .public): \(applied.applied.map { $0.trait }.joined(separator: ","), privacy: .public)")
                     outcome(.applied, applied.serverLegs)
@@ -749,10 +788,17 @@ class OrbitalViewModel: ObservableObject {
         }
     }
 
-    /// The host numbered frames past the version the kernel holds: post `framesSince` and fold the snapshot it answers.
-    private func resyncFrames(_ resync: KernelFramesResync, orbital: String, requestTrait: String, clientId: String?) {
-        let ask = KernelServerLeg(event: "$FRAMES", targetTrait: requestTrait, clientId: clientId, framesSince: resync.since)
-        api.postServerLeg(ask, orbital: orbital, requestTrait: requestTrait) { [weak self] result in
+    /// The host numbered frames past the version the kernel holds: post the `$FRAMES` request the kernel builds and fold the snapshot it answers.
+    private func resyncFrames(_ resync: KernelFramesResync, orbital: String, requestTrait: String) {
+        guard let kernel = kernel else { return }
+        let ask: KernelServerLeg
+        do {
+            ask = try kernel.resyncLeg(session: resync.session, since: resync.since)
+        } catch {
+            alertMessage = String(describing: error)
+            return
+        }
+        postReseeding(ask, orbital: orbital, requestTrait: requestTrait) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self = self, let kernel = self.kernel, case .success(let posted) = result, posted.response.success else { return }
                 do {
@@ -760,6 +806,84 @@ class OrbitalViewModel: ObservableObject {
                 } catch {
                     self.alertMessage = String(describing: error)
                 }
+            }
+        }
+    }
+
+    private typealias PostedLeg = Result<(json: String, response: KernelEventResponse), Error>
+
+    /// Posts `leg`; when the host ended this client's session (`409 SESSION_ENDED`, EXEC-DIST-9) the mounts the kernel plans
+    /// to set it up again are posted, each answer folded, and the leg as many more times as the plan says (G-CROSS-926).
+    /// The plan is the kernel's: this only carries it.
+    private func postReseeding(_ leg: KernelServerLeg, orbital: String, requestTrait: String, completion: @escaping (PostedLeg) -> Void) {
+        api.postServerLeg(leg, orbital: orbital, requestTrait: requestTrait) { [weak self] first in
+            guard case .failure(let error) = first, error is OrbitalSessionEnded else {
+                completion(first)
+                return
+            }
+            DispatchQueue.main.async {
+                guard let self = self, let kernel = self.kernel else { completion(first); return }
+                let held = KernelSessionHeld(
+                    orbital: orbital,
+                    mounted: self.mountedSeeds.map { KernelMountedOrbital(orbital: $0.key, seeds: $0.value.map { KernelMountSeed(trait: $0, event: .INIT) }) },
+                    opened: self.openedRoute.map { KernelOpenedRoute(route: $0) }
+                )
+                let plan: KernelReseedPlan
+                do {
+                    plan = try kernel.planReseed(held)
+                } catch {
+                    completion(.failure(error))
+                    return
+                }
+                self.post(reseed: plan.legs[...], requestTrait: requestTrait) { failure in
+                    if let failure = failure {
+                        completion(.failure(failure))
+                        return
+                    }
+                    self.post(again: Int(plan.retries), leg: leg, orbital: orbital, requestTrait: requestTrait, last: first, completion: completion)
+                }
+            }
+        }
+    }
+
+    /// Posts the kernel's reseed legs in order, folding each answer; the first failure ends the run.
+    private func post(reseed legs: ArraySlice<KernelReseedLeg>, requestTrait: String, completion: @escaping (Error?) -> Void) {
+        guard let next = legs.first else {
+            completion(nil)
+            return
+        }
+        api.postServerLeg(next.leg, orbital: next.orbital, requestTrait: requestTrait) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self = self, let kernel = self.kernel else { return }
+                switch result {
+                case .success(let posted):
+                    if posted.response.success || !next.foldOnlyOnSuccess {
+                        do {
+                            self.foldResponse(try kernel.applyServerResponse(responseJSON: posted.json, alreadyDelivered: []).response)
+                        } catch {
+                            completion(error)
+                            return
+                        }
+                    }
+                    self.post(reseed: legs.dropFirst(), requestTrait: requestTrait, completion: completion)
+                case .failure(let error):
+                    completion(error)
+                }
+            }
+        }
+    }
+
+    /// Posts `leg` again, up to `attempts` times, while the host still refuses it as ended.
+    private func post(again attempts: Int, leg: KernelServerLeg, orbital: String, requestTrait: String, last: PostedLeg, completion: @escaping (PostedLeg) -> Void) {
+        guard attempts > 0 else {
+            completion(last)
+            return
+        }
+        api.postServerLeg(leg, orbital: orbital, requestTrait: requestTrait) { [weak self] result in
+            if case .failure(let error) = result, error is OrbitalSessionEnded {
+                self?.post(again: attempts - 1, leg: leg, orbital: orbital, requestTrait: requestTrait, last: result, completion: completion)
+            } else {
+                completion(result)
             }
         }
     }

@@ -27,6 +27,11 @@ final class LivePushSubscription {
     }
 }
 
+/// The host refused a leg because it no longer holds this client's session (`409 SESSION_ENDED`, EXEC-DIST-9).
+struct OrbitalSessionEnded: Error {
+    let reason: String
+}
+
 class OrbitalAPI {
     let baseUrl: String
     private let tokenLock = NSLock()
@@ -83,7 +88,7 @@ class OrbitalAPI {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         authorize(&request)
         request.httpBody = try? JSONEncoder().encode(leg)
-        URLSession.shared.dataTask(with: request) { data, _, error in
+        URLSession.shared.dataTask(with: request) { data, httpResponse, error in
             if let error = error {
                 completion(.failure(error))
                 return
@@ -93,11 +98,50 @@ class OrbitalAPI {
                 return
             }
             do {
+                if let status = (httpResponse as? HTTPURLResponse)?.statusCode {
+                    let refusal = try OrbitalKernel.refusalOfAnswer(status: status, body: json)
+                    if refusal.sessionEnded {
+                        completion(.failure(OrbitalSessionEnded(reason: refusal.reason ?? "the session ended")))
+                        return
+                    }
+                }
                 let response = try JSONDecoder().decode(KernelEventResponse.self, from: data)
                 completion(.success((json, response)))
             } catch {
                 completion(.failure(error))
             }
+        }.resume()
+    }
+
+    /// Tell the host the program this client runs (`POST /api/orbitals/register`) and hand back its answer, which declares
+    /// whether it holds the circuit state. A host with no such route (404/405) declares nothing: the answer is `{}`, the
+    /// client keeps carrying the circuit state, and that is logged.
+    func register(schemaJSON: String, completion: @escaping (Result<String, Error>) -> Void) {
+        guard let url = URL(string: "\(baseUrl)/api/orbitals/register") else {
+            completion(.failure(NSError(domain: "OrbitalAPI", code: 1, userInfo: [NSLocalizedDescriptionKey: "invalid register URL"])))
+            return
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        authorize(&request)
+        request.httpBody = Data("{\"schema\":\(schemaJSON)}".utf8)
+        URLSession.shared.dataTask(with: request) { data, response, error in
+            if let error = error {
+                completion(.failure(error))
+                return
+            }
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if status == 404 || status == 405 {
+                NSLog("the host has no register route and declared no topology: its circuit state is carried on every leg")
+                completion(.success("{}"))
+                return
+            }
+            guard let data = data, let json = String(data: data, encoding: .utf8) else {
+                completion(.failure(NSError(domain: "OrbitalAPI", code: 2, userInfo: [NSLocalizedDescriptionKey: "empty response body"])))
+                return
+            }
+            completion(.success(json))
         }.resume()
     }
 

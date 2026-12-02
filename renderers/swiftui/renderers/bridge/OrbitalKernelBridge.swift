@@ -32,6 +32,9 @@ func orbital_kernel_init_error() -> UnsafeMutablePointer<CChar>?
 @_silgen_name("orbital_language_install")
 func orbital_language_install(_ bundle: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>?
 
+@_silgen_name("orbital_refusal_of_answer")
+func orbital_refusal_of_answer(_ status: UInt32, _ body: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>?
+
 @_silgen_name("orbital_kernel_destroy")
 func orbital_kernel_destroy(_ handle: OrbitalKernelHandleRef?)
 
@@ -61,6 +64,24 @@ func orbital_kernel_restore(
 
 @_silgen_name("orbital_kernel_frames_since")
 func orbital_kernel_frames_since(_ handle: OrbitalKernelHandleRef?, _ since: UInt64) -> UnsafeMutablePointer<CChar>?
+
+@_silgen_name("orbital_kernel_declare_topology")
+func orbital_kernel_declare_topology(_ handle: OrbitalKernelHandleRef?, _ registerAnswerJson: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>?
+
+@_silgen_name("orbital_kernel_plan_dispatch")
+func orbital_kernel_plan_dispatch(_ handle: OrbitalKernelHandleRef?, _ dispatchWireJson: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>?
+
+@_silgen_name("orbital_kernel_mount_legs")
+func orbital_kernel_mount_legs(_ handle: OrbitalKernelHandleRef?, _ legsJson: UnsafePointer<CChar>?, _ statefulLegsJson: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>?
+
+@_silgen_name("orbital_kernel_plan_reseed")
+func orbital_kernel_plan_reseed(_ handle: OrbitalKernelHandleRef?, _ sessionHeldJson: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>?
+
+@_silgen_name("orbital_kernel_resync_leg")
+func orbital_kernel_resync_leg(_ handle: OrbitalKernelHandleRef?, _ session: UnsafePointer<CChar>?, _ since: UInt64) -> UnsafeMutablePointer<CChar>?
+
+@_silgen_name("orbital_kernel_stateful_leg")
+func orbital_kernel_stateful_leg(_ handle: OrbitalKernelHandleRef?, _ legJson: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>?
 
 @_silgen_name("orbital_kernel_tick")
 func orbital_kernel_tick(
@@ -235,6 +256,10 @@ private struct KernelErrorWire: Decodable {
     let error: String
 }
 
+private struct KernelOkWire: Decodable {
+    let ok: Bool
+}
+
 private func decodeWire<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
     do {
         return try JSONDecoder().decode(T.self, from: data)
@@ -302,6 +327,15 @@ final class OrbitalKernel {
         return String(cString: ptr)
     }
 
+    /// What a host's refused answer means: the kernel reads the HTTP `status` and `body`, no client does. Needs no handle.
+    static func refusalOfAnswer(status: Int, body: String) throws -> KernelRefusalWire {
+        guard let ptr = body.withCString({ orbital_refusal_of_answer(UInt32(status), $0) }) else {
+            throw KernelWireError.native("the kernel gave no answer")
+        }
+        defer { orbital_kernel_free_string(ptr) }
+        return try decodeWire(KernelRefusalWire.self, from: Data(String(cString: ptr).utf8))
+    }
+
     /// The native side's own last error message, read right after a `nil`/
     /// decode-failure return from any call below.
     var lastError: String {
@@ -333,6 +367,39 @@ final class OrbitalKernel {
     /// The frame delta a painter at version `since` of this kernel's frames needs: empty when current, else a snapshot.
     func framesSince(_ since: UInt64) throws -> KernelFrameDelta {
         try decodeWire(KernelFrameDelta.self, from: consume(orbital_kernel_frames_since(handle, since)))
+    }
+
+    /// Hold the topology the host's register answer declares: the one every plan below is made for.
+    func declareTopology(registerAnswerJSON: String) throws {
+        let raw: UnsafeMutablePointer<CChar>? = registerAnswerJSON.withCString { orbital_kernel_declare_topology(handle, $0) }
+        _ = try decodeWire(KernelOkWire.self, from: consume(raw))
+    }
+
+    /// What a dispatch's result posts to the declared host.
+    func planDispatch(_ dispatch: KernelDispatchResult) throws -> KernelPlannedDispatch {
+        let json = String(decoding: try JSONEncoder().encode(dispatch), as: UTF8.self)
+        let raw: UnsafeMutablePointer<CChar>? = json.withCString { orbital_kernel_plan_dispatch(handle, $0) }
+        return try decodeWire(KernelPlannedDispatch.self, from: consume(raw))
+    }
+
+    /// The leg as a host that holds the circuit state takes it.
+    func statefulLeg(_ leg: KernelServerLeg) throws -> KernelServerLeg {
+        let json = String(decoding: try JSONEncoder().encode(leg), as: UTF8.self)
+        let raw: UnsafeMutablePointer<CChar>? = json.withCString { orbital_kernel_stateful_leg(handle, $0) }
+        return try decodeWire(KernelServerLeg.self, from: consume(raw))
+    }
+
+    /// What to post when the host refuses a leg with `SESSION_ENDED`.
+    func planReseed(_ held: KernelSessionHeld) throws -> KernelReseedPlan {
+        let json = String(decoding: try JSONEncoder().encode(held), as: UTF8.self)
+        let raw: UnsafeMutablePointer<CChar>? = json.withCString { orbital_kernel_plan_reseed(handle, $0) }
+        return try decodeWire(KernelReseedPlan.self, from: consume(raw))
+    }
+
+    /// The `$FRAMES` request for a host that numbered `session`'s frames past version `since`.
+    func resyncLeg(session: String, since: UInt64) throws -> KernelServerLeg {
+        let raw: UnsafeMutablePointer<CChar>? = session.withCString { orbital_kernel_resync_leg(handle, $0, since) }
+        return try decodeWire(KernelServerLeg.self, from: consume(raw))
     }
 
     func applyServerResponse(responseJSON: String, alreadyDelivered: [KernelTraitEventPair]) throws -> KernelAppliedResult {
