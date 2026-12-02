@@ -134,6 +134,7 @@ class OrbitalViewModel: ObservableObject {
 
     /// The build-declared provider (`OrbitalFirebaseApiKey`, `OrbitalFirebaseProjectId`, `OrbitalAuthEmulatorHost`
     /// in Info.plist); a DEBUG launch may point sign-in at another Auth emulator with `ORBITAL_AUTH_EMULATOR_HOST`.
+    /// `OrbitalAppOrigin` names the web origin whose `/__/auth.json` selects our issuer (200) or Firebase (404).
     static func makeAuth() -> OrbitalAuth {
         var info: [String: AnyCodable] = [:]
         for key in ["OrbitalFirebaseApiKey", "OrbitalFirebaseProjectId", "OrbitalAuthEmulatorHost"] {
@@ -143,9 +144,11 @@ class OrbitalViewModel: ObservableObject {
 #if DEBUG
         emulatorOverride = ProcessInfo.processInfo.environment["ORBITAL_AUTH_EMULATOR_HOST"]
 #endif
+        let appOrigin = (Bundle.main.object(forInfoDictionaryKey: "OrbitalAppOrigin") as? String).flatMap { $0.isEmpty ? nil : $0 }
         return OrbitalAuth(
             config: OrbitalAuthConfig.declared(info: info, emulatorOverride: emulatorOverride),
-            store: KeychainSessionStore(service: Bundle.main.bundleIdentifier ?? "orbital")
+            store: KeychainSessionStore(service: Bundle.main.bundleIdentifier ?? "orbital"),
+            appOrigin: appOrigin
         )
     }
 

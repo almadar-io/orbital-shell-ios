@@ -190,6 +190,68 @@ final class OrbitalAuthTests: XCTestCase {
 
     private func body(_ request: URLRequest) -> String { String(decoding: request.httpBody ?? Data(), as: UTF8.self) }
 
+    private let declaration = FakeAuthTransport.Reply(status: 200, body: "{\"issuer\":\"https://auth.example.io\",\"app\":\"kflow\",\"googleClientId\":\"g\"}")
+
+    private func declaredAuth(_ config: OrbitalAuthConfig?, _ transport: FakeAuthTransport, appOrigin: String?) -> OrbitalAuth {
+        OrbitalAuth(config: config, transport: transport, store: MemoryStore(), now: { self.epoch }, sleep: never, appOrigin: appOrigin)
+    }
+
+    private func line(_ request: URLRequest) -> String { "\(request.httpMethod ?? "") \(request.url?.absoluteString ?? "")" }
+
+    func test_a_declared_app_origin_whose_auth_json_answers_200_signs_in_on_the_issuer() async throws {
+        let transport = FakeAuthTransport()
+        transport.replies = [declaration, issuerReply(token: jwt("{\"sub\":\"u1\"}"))]
+        let sut = declaredAuth(production, transport, appOrigin: "https://kflow.example.io/")
+        try await sut.signIn(email: "a@b.c", password: "pw")
+        XCTAssertEqual(transport.requests.map(line), ["GET https://kflow.example.io/__/auth.json", "POST https://auth.example.io/v1/password/sign-in"])
+        let declared = try await sut.declaredIssuer()
+        XCTAssertEqual(declared, OrbitalIssuerConfig(issuer: "https://auth.example.io", app: "kflow", googleClientId: "g"))
+    }
+
+    func test_control_a_declared_app_origin_whose_auth_json_answers_404_signs_in_on_firebase() async throws {
+        let transport = FakeAuthTransport()
+        transport.replies = [.init(status: 404, body: ""), signInReply(token: jwt("{\"sub\":\"u1\"}"))]
+        let sut = declaredAuth(production, transport, appOrigin: "https://kflow.example.io")
+        try await sut.signIn(email: "a@b.c", password: "pw")
+        XCTAssertTrue(transport.requests[1].url!.absoluteString.hasPrefix("https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword"))
+        let declared = try await sut.declaredIssuer()
+        XCTAssertNil(declared)
+    }
+
+    func test_control_no_declared_app_origin_reads_no_declaration() async throws {
+        let transport = FakeAuthTransport()
+        transport.replies = [signInReply(token: jwt("{\"sub\":\"u1\"}"))]
+        try await declaredAuth(production, transport, appOrigin: nil).signIn(email: "a@b.c", password: "pw")
+        XCTAssertEqual(transport.requests.count, 1)
+        XCTAssertTrue(transport.requests[0].url!.absoluteString.hasPrefix("https://identitytoolkit.googleapis.com/"))
+    }
+
+    func test_a_declaration_that_cannot_be_read_refuses_sign_in_and_never_falls_back_to_firebase() async throws {
+        let transport = FakeAuthTransport()
+        transport.replies = [.init(status: 500, body: "")]
+        let sut = declaredAuth(production, transport, appOrigin: "https://kflow.example.io")
+        do {
+            try await sut.signIn(email: "a@b.c", password: "pw")
+            XCTFail("a failed declaration must refuse sign-in")
+        } catch let error as OrbitalAuthError {
+            XCTAssertEqual(error, .provider("auth/internal-error"))
+        }
+        XCTAssertEqual(transport.requests.count, 1)
+    }
+
+    func test_a_build_with_no_firebase_config_is_configured_by_its_declared_issuer() async throws {
+        let issuerTransport = FakeAuthTransport()
+        issuerTransport.replies = [declaration]
+        let issuerOnly = declaredAuth(nil, issuerTransport, appOrigin: "https://kflow.example.io")
+        _ = try await issuerOnly.declaredIssuer()
+        XCTAssertTrue(issuerOnly.isConfigured)
+        let firebaseTransport = FakeAuthTransport()
+        firebaseTransport.replies = [.init(status: 404, body: "")]
+        let firebaseDeclared = declaredAuth(nil, firebaseTransport, appOrigin: "https://kflow.example.io")
+        _ = try await firebaseDeclared.declaredIssuer()
+        XCTAssertFalse(firebaseDeclared.isConfigured, "control: a 404 with no Firebase config leaves sign-in unconfigured")
+    }
+
     func test_a_200_declaration_selects_the_issuer_and_a_404_selects_firebase() async throws {
         let ok = FakeAuthTransport()
         ok.replies = [.init(status: 200, body: "{\"issuer\":\"https://auth.example.io\",\"app\":\"kflow\",\"googleClientId\":\"g\"}")]

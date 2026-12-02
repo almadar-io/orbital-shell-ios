@@ -133,12 +133,15 @@ struct KeychainSessionStore: AuthSessionStore {
     }
 }
 
-/// Native sign-in against the provider's REST API (Firebase Identity Toolkit and Secure Token), the
-/// platform twin of `@almadar/auth/browser`. It performs the provider call, holds the session and
-/// reports each change; it never routes, hides or gates anything from auth state.
+/// Native sign-in against the provider's REST API (Firebase Identity Toolkit and Secure Token, or our
+/// issuer), the platform twin of `@almadar/shell-browser/auth`. It performs the provider call, holds the
+/// session and reports each change; it never routes, hides or gates anything from auth state.
+/// With a build-declared `appOrigin` the provider is what `<appOrigin>/__/auth.json` declares, and every
+/// provider call waits for that answer; a failed read refuses sign-in rather than falling back.
 final class OrbitalAuth: @unchecked Sendable {
     private let config: OrbitalAuthConfig?
-    private let issuer: OrbitalIssuerConfig?
+    private var issuer: OrbitalIssuerConfig?
+    private var declaration: Task<Result<OrbitalIssuerConfig?, OrbitalAuthError>, Never>?
     private let transport: AuthTransport
     private let store: AuthSessionStore
     private let now: () -> Date
@@ -158,16 +161,50 @@ final class OrbitalAuth: @unchecked Sendable {
 
     init(config: OrbitalAuthConfig?, transport: AuthTransport = URLSessionAuthTransport(), store: AuthSessionStore, now: @escaping () -> Date = Date.init,
          sleep: @escaping (TimeInterval) async throws -> Void = { try await Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000)) },
-         issuer: OrbitalIssuerConfig? = nil) {
+         issuer: OrbitalIssuerConfig? = nil, appOrigin: String? = nil) {
         self.config = config
         self.issuer = issuer
         self.transport = transport
         self.store = store
         self.now = now
         self.sleep = sleep
+        guard let appOrigin = appOrigin, !appOrigin.isEmpty, issuer == nil else { return }
+        declaration = Task { [weak self, transport] in
+            let result: Result<OrbitalIssuerConfig?, OrbitalAuthError>
+            do {
+                switch try await OrbitalAuthDeclaration.read(appOrigin: appOrigin, transport: transport) {
+                case .issuer(let declared): result = .success(declared)
+                case .firebase: result = .success(nil)
+                }
+            } catch let failure as OrbitalAuthError {
+                result = .failure(failure)
+            } catch {
+                result = .failure(.provider("auth/network-request-failed"))
+            }
+            if case .success(let declared) = result { self?.setIssuer(declared) }
+            return result
+        }
     }
 
-    var isConfigured: Bool { config != nil || issuer != nil }
+    private func setIssuer(_ declared: OrbitalIssuerConfig?) {
+        lock.lock()
+        issuer = declared
+        lock.unlock()
+    }
+
+    var isConfigured: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return config != nil || issuer != nil
+    }
+
+    /// The issuer this host signs in on, once `/__/auth.json` has answered (`nil` is Firebase); a failed read throws.
+    func declaredIssuer() async throws -> OrbitalIssuerConfig? {
+        if let declaration = declaration { return try await declaration.value.get() }
+        lock.lock()
+        defer { lock.unlock() }
+        return issuer
+    }
 
     func loadStoredSession() {
         guard let data = store.read(), let stored = try? JSONDecoder().decode(OrbitalAuthSession.self, from: data) else { return }
@@ -175,7 +212,7 @@ final class OrbitalAuth: @unchecked Sendable {
     }
 
     func signIn(email: String, password: String) async throws {
-        if let issuer = issuer {
+        if let issuer = try await declaredIssuer() {
             try await issuerSession(issuer, "/v1/password/sign-in", ["app": .string(issuer.app), "email": .string(email), "password": .string(password)])
             return
         }
@@ -186,7 +223,7 @@ final class OrbitalAuth: @unchecked Sendable {
     }
 
     func signUp(email: String, password: String, name: String? = nil) async throws {
-        let issuer = try requireIssuer()
+        let issuer = try await requireIssuer()
         var body: [String: AnyCodable] = ["app": .string(issuer.app), "email": .string(email), "password": .string(password)]
         if let name = name { body["name"] = .string(name) }
         try await issuerSession(issuer, "/v1/password/sign-up", body)
@@ -194,27 +231,27 @@ final class OrbitalAuth: @unchecked Sendable {
 
     /// `googleIdToken` is the Google ID token the native Google sign-in yielded.
     func signIn(googleIdToken: String) async throws {
-        let issuer = try requireIssuer()
+        let issuer = try await requireIssuer()
         try await issuerSession(issuer, "/v1/google", ["app": .string(issuer.app), "idToken": .string(googleIdToken)])
     }
 
     func sendSignInLink(email: String, continueUrl: String) async throws {
-        let issuer = try requireIssuer()
+        let issuer = try await requireIssuer()
         _ = try await issuerPost(issuer, "/v1/link/send", ["app": .string(issuer.app), "email": .string(email), "continueUrl": .string(continueUrl)])
     }
 
     func signIn(email: String, linkCode: String) async throws {
-        let issuer = try requireIssuer()
+        let issuer = try await requireIssuer()
         try await issuerSession(issuer, "/v1/link/complete", ["app": .string(issuer.app), "email": .string(email), "code": .string(linkCode)])
     }
 
     func completePasswordSet(email: String, code: String, password: String) async throws {
-        let issuer = try requireIssuer()
+        let issuer = try await requireIssuer()
         try await issuerSession(issuer, "/v1/password/set", ["app": .string(issuer.app), "email": .string(email), "code": .string(code), "password": .string(password)])
     }
 
     func signIn(customToken: String) async throws {
-        if issuer != nil { throw OrbitalAuthError.provider("auth/operation-not-allowed") }
+        if try await declaredIssuer() != nil { throw OrbitalAuthError.provider("auth/operation-not-allowed") }
         let config = try requireConfig()
         let body = AnyCodable.dict(["token": .string(customToken), "returnSecureToken": .bool(true)])
         let reply = try await post("\(config.identityToolkitBase)/accounts:signInWithCustomToken?key=\(config.apiKey)", body)
@@ -224,7 +261,7 @@ final class OrbitalAuth: @unchecked Sendable {
     /// Refreshes the ID token when fewer than `margin` seconds remain.
     func refreshIfNeeded(margin: TimeInterval = 60) async throws {
         guard let held = session, held.expiresAt.timeIntervalSince(now()) <= margin else { return }
-        if let issuer = issuer {
+        if let issuer = try await declaredIssuer() {
             try await issuerSession(issuer, "/v1/refresh", ["app": .string(issuer.app), "refreshToken": .string(held.refreshToken)])
             return
         }
@@ -241,7 +278,7 @@ final class OrbitalAuth: @unchecked Sendable {
     func revokeAndSignOut() async throws {
         let held = session
         signOut()
-        if let issuer = issuer, let held = held {
+        if let held = held, let issuer = try await declaredIssuer() {
             do { _ = try await issuerPost(issuer, "/v1/sign-out", ["refreshToken": .string(held.refreshToken)]) } catch let failure as IssuerRejection { throw OrbitalAuthError.provider(failure.code) }
         }
     }
@@ -256,8 +293,8 @@ final class OrbitalAuth: @unchecked Sendable {
         onChange?(nil)
     }
 
-    private func requireIssuer() throws -> OrbitalIssuerConfig {
-        guard let issuer = issuer else { throw OrbitalAuthError.notConfigured }
+    private func requireIssuer() async throws -> OrbitalIssuerConfig {
+        guard let issuer = try await declaredIssuer() else { throw OrbitalAuthError.notConfigured }
         return issuer
     }
 

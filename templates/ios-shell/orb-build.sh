@@ -21,11 +21,13 @@ fi
 DESTINATION="generic/platform=iOS Simulator"
 
 # Identity provider for native sign-in (Info.plist keys OrbitalFirebaseApiKey / OrbitalFirebaseProjectId /
-# OrbitalAuthEmulatorHost). Blank leaves sign-in unconfigured.
+# OrbitalAuthEmulatorHost / OrbitalAppOrigin). ORBITAL_APP_ORIGIN is the app's web origin, whose /__/auth.json
+# selects our issuer (200) or Firebase (404). Blank leaves sign-in unconfigured.
 AUTH_SETTINGS=(
     "ORBITAL_FIREBASE_API_KEY=${ORBITAL_FIREBASE_API_KEY:-}"
     "ORBITAL_FIREBASE_PROJECT_ID=${ORBITAL_FIREBASE_PROJECT_ID:-}"
     "ORBITAL_AUTH_EMULATOR_HOST=${ORBITAL_AUTH_EMULATOR_HOST:-}"
+    "ORBITAL_APP_ORIGIN=${ORBITAL_APP_ORIGIN:-}"
 )
 
 # Device lifecycle (boot/install/launch/screenshot) lives in orbital-rust's

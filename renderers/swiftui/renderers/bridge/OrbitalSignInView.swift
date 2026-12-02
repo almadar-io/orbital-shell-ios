@@ -21,6 +21,7 @@ struct OrbitalSignInView: View {
     @State private var password = ""
     @State private var failure: String?
     @State private var busy = false
+    @State private var configured: Bool?
 
     var body: some View {
         ScrollView {
@@ -29,7 +30,7 @@ struct OrbitalSignInView: View {
                     .font(.title).bold()
                     .foregroundColor(theme.color.foreground)
                     .accessibilityIdentifier(SignInIds.title)
-                if !viewModel.auth.isConfigured {
+                if !(configured ?? viewModel.auth.isConfigured) {
                     Text("Sign-in is not configured for this build.")
                         .foregroundColor(theme.color.mutedForeground)
                         .accessibilityIdentifier(SignInIds.status)
@@ -53,6 +54,14 @@ struct OrbitalSignInView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(theme.color.background.ignoresSafeArea())
+        .task {
+            do {
+                _ = try await viewModel.auth.declaredIssuer()
+            } catch {
+                failure = error.localizedDescription
+            }
+            configured = viewModel.auth.isConfigured
+        }
     }
 
     @ViewBuilder
