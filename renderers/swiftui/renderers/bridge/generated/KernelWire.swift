@@ -74,6 +74,12 @@ enum KernelClientIn: Codable {
     case mount(KernelClientInMount)
     case answer(KernelClientInAnswer)
     case wake
+    case feedStart
+    case feedStop
+    case feedOpened
+    case feedClosed(KernelClientInFeedClosed)
+    case feedFrame(KernelClientInFeedFrame)
+    case presence(KernelClientInPresence)
 
     private enum Tag: String, CodingKey {
         case kind = "kind"
@@ -87,6 +93,12 @@ enum KernelClientIn: Codable {
         case "mount": self = .mount(try KernelClientInMount(from: decoder))
         case "answer": self = .answer(try KernelClientInAnswer(from: decoder))
         case "wake": self = .wake
+        case "feedStart": self = .feedStart
+        case "feedStop": self = .feedStop
+        case "feedOpened": self = .feedOpened
+        case "feedClosed": self = .feedClosed(try KernelClientInFeedClosed(from: decoder))
+        case "feedFrame": self = .feedFrame(try KernelClientInFeedFrame(from: decoder))
+        case "presence": self = .presence(try KernelClientInPresence(from: decoder))
         default: throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "KernelClientIn has no kind \(tag)"))
         }
     }
@@ -108,6 +120,21 @@ enum KernelClientIn: Codable {
             try value.encode(to: encoder)
         case .wake:
             try tag.encode("wake", forKey: .kind)
+        case .feedStart:
+            try tag.encode("feedStart", forKey: .kind)
+        case .feedStop:
+            try tag.encode("feedStop", forKey: .kind)
+        case .feedOpened:
+            try tag.encode("feedOpened", forKey: .kind)
+        case .feedClosed(let value):
+            try tag.encode("feedClosed", forKey: .kind)
+            try value.encode(to: encoder)
+        case .feedFrame(let value):
+            try tag.encode("feedFrame", forKey: .kind)
+            try value.encode(to: encoder)
+        case .presence(let value):
+            try tag.encode("presence", forKey: .kind)
+            try value.encode(to: encoder)
         }
     }
 }
@@ -135,6 +162,19 @@ struct KernelClientInAnswer: Codable {
     let answer: KernelLegAnswer
 }
 
+struct KernelClientInFeedClosed: Codable {
+    let refused: Bool
+}
+
+struct KernelClientInFeedFrame: Codable {
+    var id: String? = nil
+    let data: String
+}
+
+struct KernelClientInPresence: Codable {
+    let away: Bool
+}
+
 enum KernelClientOut: Codable {
     case register(KernelClientOutRegister)
     case post(KernelClientOutPost)
@@ -142,6 +182,8 @@ enum KernelClientOut: Codable {
     case done(KernelClientOutDone)
     case failed(KernelClientOutFailed)
     case nextWake(KernelClientOutNextWake)
+    case openFeed(KernelClientOutOpenFeed)
+    case closeFeed
 
     private enum Tag: String, CodingKey {
         case kind = "kind"
@@ -156,6 +198,8 @@ enum KernelClientOut: Codable {
         case "done": self = .done(try KernelClientOutDone(from: decoder))
         case "failed": self = .failed(try KernelClientOutFailed(from: decoder))
         case "nextWake": self = .nextWake(try KernelClientOutNextWake(from: decoder))
+        case "openFeed": self = .openFeed(try KernelClientOutOpenFeed(from: decoder))
+        case "closeFeed": self = .closeFeed
         default: throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "KernelClientOut has no kind \(tag)"))
         }
     }
@@ -181,6 +225,11 @@ enum KernelClientOut: Codable {
         case .nextWake(let value):
             try tag.encode("nextWake", forKey: .kind)
             try value.encode(to: encoder)
+        case .openFeed(let value):
+            try tag.encode("openFeed", forKey: .kind)
+            try value.encode(to: encoder)
+        case .closeFeed:
+            try tag.encode("closeFeed", forKey: .kind)
         }
     }
 }
@@ -213,6 +262,10 @@ struct KernelClientOutFailed: Codable {
 
 struct KernelClientOutNextWake: Codable {
     var inMs: UInt64? = nil
+}
+
+struct KernelClientOutOpenFeed: Codable {
+    var since: String? = nil
 }
 
 struct KernelDeliveryRecord: Codable {
