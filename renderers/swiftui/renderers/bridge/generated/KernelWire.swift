@@ -197,6 +197,8 @@ enum KernelClientOut: Codable {
     case register
     case post(KernelClientOutPost)
     case local(KernelClientOutLocal)
+    case mounted(KernelClientOutMounted)
+    case folded(KernelClientOutFolded)
     case done(KernelClientOutDone)
     case failed(KernelClientOutFailed)
     case nextWake(KernelClientOutNextWake)
@@ -213,6 +215,8 @@ enum KernelClientOut: Codable {
         case "register": self = .register
         case "post": self = .post(try KernelClientOutPost(from: decoder))
         case "local": self = .local(try KernelClientOutLocal(from: decoder))
+        case "mounted": self = .mounted(try KernelClientOutMounted(from: decoder))
+        case "folded": self = .folded(try KernelClientOutFolded(from: decoder))
         case "done": self = .done(try KernelClientOutDone(from: decoder))
         case "failed": self = .failed(try KernelClientOutFailed(from: decoder))
         case "nextWake": self = .nextWake(try KernelClientOutNextWake(from: decoder))
@@ -232,6 +236,12 @@ enum KernelClientOut: Codable {
             try value.encode(to: encoder)
         case .local(let value):
             try tag.encode("local", forKey: .kind)
+            try value.encode(to: encoder)
+        case .mounted(let value):
+            try tag.encode("mounted", forKey: .kind)
+            try value.encode(to: encoder)
+        case .folded(let value):
+            try tag.encode("folded", forKey: .kind)
             try value.encode(to: encoder)
         case .done(let value):
             try tag.encode("done", forKey: .kind)
@@ -263,13 +273,26 @@ struct KernelClientOutLocal: Codable {
     let awaiting: [KernelAwaitingTrait]
 }
 
+struct KernelClientOutMounted: Codable {
+    let input: UInt64
+    let seeds: [KernelMountedSeed]
+    let awaiting: [KernelAwaitingTrait]
+}
+
+struct KernelClientOutFolded: Codable {
+    let input: UInt64
+    let response: KernelEventResponse
+}
+
 struct KernelClientOutDone: Codable {
     let input: UInt64
     let responses: [KernelEventResponse]
+    let rejections: [KernelTransitionRejection]
 }
 
 struct KernelClientOutFailed: Codable {
     let input: UInt64
+    var orbital: String? = nil
     let message: String
 }
 
@@ -501,6 +524,13 @@ enum KernelLifecycleEvent: String, Codable {
 struct KernelMountSeed: Codable {
     let trait: String
     let event: KernelLifecycleEvent
+}
+
+struct KernelMountedSeed: Codable {
+    let trait: String
+    let event: String
+    let mode: KernelDispatchMode
+    let response: KernelEventResponse
 }
 
 struct KernelPlannedDispatch: Codable {
