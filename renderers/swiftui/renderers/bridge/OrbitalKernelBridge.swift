@@ -38,6 +38,15 @@ func orbital_refusal_of_answer(_ status: UInt32, _ body: UnsafePointer<CChar>?) 
 @_silgen_name("orbital_kernel_destroy")
 func orbital_kernel_destroy(_ handle: OrbitalKernelHandleRef?)
 
+@_silgen_name("orbital_kernel_post")
+func orbital_kernel_post(_ handle: OrbitalKernelHandleRef?, _ messageJson: UnsafePointer<CChar>?) -> Int64
+
+@_silgen_name("orbital_kernel_run")
+func orbital_kernel_run(_ handle: OrbitalKernelHandleRef?, _ nowMs: UInt64)
+
+@_silgen_name("orbital_kernel_take")
+func orbital_kernel_take(_ handle: OrbitalKernelHandleRef?) -> UnsafeMutablePointer<CChar>?
+
 @_silgen_name("orbital_kernel_dispatch")
 func orbital_kernel_dispatch(
     _ handle: OrbitalKernelHandleRef?,
