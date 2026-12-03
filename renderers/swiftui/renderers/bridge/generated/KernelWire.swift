@@ -68,6 +68,153 @@ struct KernelClientEffectByTrait: Codable {
     var repaint: KernelRepaintReason? = nil
 }
 
+enum KernelClientIn: Codable {
+    case registered(KernelClientInRegistered)
+    case dispatch(KernelClientInDispatch)
+    case mount(KernelClientInMount)
+    case answer(KernelClientInAnswer)
+    case wake
+
+    private enum Tag: String, CodingKey {
+        case kind = "kind"
+    }
+
+    init(from decoder: Decoder) throws {
+        let tag = try decoder.container(keyedBy: Tag.self).decode(String.self, forKey: .kind)
+        switch tag {
+        case "registered": self = .registered(try KernelClientInRegistered(from: decoder))
+        case "dispatch": self = .dispatch(try KernelClientInDispatch(from: decoder))
+        case "mount": self = .mount(try KernelClientInMount(from: decoder))
+        case "answer": self = .answer(try KernelClientInAnswer(from: decoder))
+        case "wake": self = .wake
+        default: throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "KernelClientIn has no kind \(tag)"))
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var tag = encoder.container(keyedBy: Tag.self)
+        switch self {
+        case .registered(let value):
+            try tag.encode("registered", forKey: .kind)
+            try value.encode(to: encoder)
+        case .dispatch(let value):
+            try tag.encode("dispatch", forKey: .kind)
+            try value.encode(to: encoder)
+        case .mount(let value):
+            try tag.encode("mount", forKey: .kind)
+            try value.encode(to: encoder)
+        case .answer(let value):
+            try tag.encode("answer", forKey: .kind)
+            try value.encode(to: encoder)
+        case .wake:
+            try tag.encode("wake", forKey: .kind)
+        }
+    }
+}
+
+struct KernelClientInRegistered: Codable {
+    let answer: KernelLegAnswer
+}
+
+struct KernelClientInDispatch: Codable {
+    let trait: String
+    var entityId: String? = nil
+    let event: String
+    var payload: AnyCodable? = nil
+}
+
+struct KernelClientInMount: Codable {
+    var route: String? = nil
+    var crumb: String? = nil
+    let seeds: [KernelMountSeed]
+    var payload: AnyCodable? = nil
+}
+
+struct KernelClientInAnswer: Codable {
+    let ask: UInt64
+    let answer: KernelLegAnswer
+}
+
+enum KernelClientOut: Codable {
+    case register(KernelClientOutRegister)
+    case post(KernelClientOutPost)
+    case local(KernelClientOutLocal)
+    case done(KernelClientOutDone)
+    case failed(KernelClientOutFailed)
+    case nextWake(KernelClientOutNextWake)
+
+    private enum Tag: String, CodingKey {
+        case kind = "kind"
+    }
+
+    init(from decoder: Decoder) throws {
+        let tag = try decoder.container(keyedBy: Tag.self).decode(String.self, forKey: .kind)
+        switch tag {
+        case "register": self = .register(try KernelClientOutRegister(from: decoder))
+        case "post": self = .post(try KernelClientOutPost(from: decoder))
+        case "local": self = .local(try KernelClientOutLocal(from: decoder))
+        case "done": self = .done(try KernelClientOutDone(from: decoder))
+        case "failed": self = .failed(try KernelClientOutFailed(from: decoder))
+        case "nextWake": self = .nextWake(try KernelClientOutNextWake(from: decoder))
+        default: throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "KernelClientOut has no kind \(tag)"))
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var tag = encoder.container(keyedBy: Tag.self)
+        switch self {
+        case .register(let value):
+            try tag.encode("register", forKey: .kind)
+            try value.encode(to: encoder)
+        case .post(let value):
+            try tag.encode("post", forKey: .kind)
+            try value.encode(to: encoder)
+        case .local(let value):
+            try tag.encode("local", forKey: .kind)
+            try value.encode(to: encoder)
+        case .done(let value):
+            try tag.encode("done", forKey: .kind)
+            try value.encode(to: encoder)
+        case .failed(let value):
+            try tag.encode("failed", forKey: .kind)
+            try value.encode(to: encoder)
+        case .nextWake(let value):
+            try tag.encode("nextWake", forKey: .kind)
+            try value.encode(to: encoder)
+        }
+    }
+}
+
+struct KernelClientOutRegister: Codable {
+    let program: AnyCodable
+}
+
+struct KernelClientOutPost: Codable {
+    let ask: UInt64
+    let orbital: String
+    let leg: KernelEventRequest
+}
+
+struct KernelClientOutLocal: Codable {
+    let input: UInt64
+    let responses: [KernelEventResponse]
+    let awaiting: [KernelAwaitingTrait]
+}
+
+struct KernelClientOutDone: Codable {
+    let input: UInt64
+    let responses: [KernelEventResponse]
+}
+
+struct KernelClientOutFailed: Codable {
+    let input: UInt64
+    let message: String
+}
+
+struct KernelClientOutNextWake: Codable {
+    var inMs: UInt64? = nil
+}
+
 struct KernelDeliveryRecord: Codable {
     let event: String
     var payload: AnyCodable? = nil
@@ -233,6 +380,45 @@ struct KernelHopObservation: Codable {
     let payload: AnyCodable
     let entityBefore: AnyCodable
     let entityAfter: AnyCodable
+}
+
+enum KernelLegAnswer: Codable {
+    case answered(KernelLegAnswerAnswered)
+    case unreachable(KernelLegAnswerUnreachable)
+
+    private enum Tag: String, CodingKey {
+        case kind = "kind"
+    }
+
+    init(from decoder: Decoder) throws {
+        let tag = try decoder.container(keyedBy: Tag.self).decode(String.self, forKey: .kind)
+        switch tag {
+        case "answered": self = .answered(try KernelLegAnswerAnswered(from: decoder))
+        case "unreachable": self = .unreachable(try KernelLegAnswerUnreachable(from: decoder))
+        default: throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "KernelLegAnswer has no kind \(tag)"))
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var tag = encoder.container(keyedBy: Tag.self)
+        switch self {
+        case .answered(let value):
+            try tag.encode("answered", forKey: .kind)
+            try value.encode(to: encoder)
+        case .unreachable(let value):
+            try tag.encode("unreachable", forKey: .kind)
+            try value.encode(to: encoder)
+        }
+    }
+}
+
+struct KernelLegAnswerAnswered: Codable {
+    let status: UInt16
+    let body: String
+}
+
+struct KernelLegAnswerUnreachable: Codable {
+    let message: String
 }
 
 enum KernelLegResidence: String, Codable {
