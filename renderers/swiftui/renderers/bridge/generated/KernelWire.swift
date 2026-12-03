@@ -80,6 +80,9 @@ enum KernelClientIn: Codable {
     case feedClosed(KernelClientInFeedClosed)
     case feedFrame(KernelClientInFeedFrame)
     case presence(KernelClientInPresence)
+    case pause
+    case resume
+    case onScreen(KernelClientInOnScreen)
 
     private enum Tag: String, CodingKey {
         case kind = "kind"
@@ -99,6 +102,9 @@ enum KernelClientIn: Codable {
         case "feedClosed": self = .feedClosed(try KernelClientInFeedClosed(from: decoder))
         case "feedFrame": self = .feedFrame(try KernelClientInFeedFrame(from: decoder))
         case "presence": self = .presence(try KernelClientInPresence(from: decoder))
+        case "pause": self = .pause
+        case "resume": self = .resume
+        case "onScreen": self = .onScreen(try KernelClientInOnScreen(from: decoder))
         default: throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "KernelClientIn has no kind \(tag)"))
         }
     }
@@ -134,6 +140,13 @@ enum KernelClientIn: Codable {
             try value.encode(to: encoder)
         case .presence(let value):
             try tag.encode("presence", forKey: .kind)
+            try value.encode(to: encoder)
+        case .pause:
+            try tag.encode("pause", forKey: .kind)
+        case .resume:
+            try tag.encode("resume", forKey: .kind)
+        case .onScreen(let value):
+            try tag.encode("onScreen", forKey: .kind)
             try value.encode(to: encoder)
         }
     }
@@ -175,8 +188,13 @@ struct KernelClientInPresence: Codable {
     let away: Bool
 }
 
+struct KernelClientInOnScreen: Codable {
+    let trait: String
+    let onScreen: Bool
+}
+
 enum KernelClientOut: Codable {
-    case register(KernelClientOutRegister)
+    case register
     case post(KernelClientOutPost)
     case local(KernelClientOutLocal)
     case done(KernelClientOutDone)
@@ -192,7 +210,7 @@ enum KernelClientOut: Codable {
     init(from decoder: Decoder) throws {
         let tag = try decoder.container(keyedBy: Tag.self).decode(String.self, forKey: .kind)
         switch tag {
-        case "register": self = .register(try KernelClientOutRegister(from: decoder))
+        case "register": self = .register
         case "post": self = .post(try KernelClientOutPost(from: decoder))
         case "local": self = .local(try KernelClientOutLocal(from: decoder))
         case "done": self = .done(try KernelClientOutDone(from: decoder))
@@ -207,9 +225,8 @@ enum KernelClientOut: Codable {
     func encode(to encoder: Encoder) throws {
         var tag = encoder.container(keyedBy: Tag.self)
         switch self {
-        case .register(let value):
+        case .register:
             try tag.encode("register", forKey: .kind)
-            try value.encode(to: encoder)
         case .post(let value):
             try tag.encode("post", forKey: .kind)
             try value.encode(to: encoder)
@@ -232,10 +249,6 @@ enum KernelClientOut: Codable {
             try tag.encode("closeFeed", forKey: .kind)
         }
     }
-}
-
-struct KernelClientOutRegister: Codable {
-    let program: AnyCodable
 }
 
 struct KernelClientOutPost: Codable {
