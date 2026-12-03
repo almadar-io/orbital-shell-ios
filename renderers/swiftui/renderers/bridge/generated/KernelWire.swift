@@ -34,6 +34,7 @@ struct KernelAppliedWire: Codable {
     let hostPaints: [KernelClientEffectByTrait]
     let serverLegs: [KernelRoutedLeg]
     var resync: KernelFramesResync? = nil
+    let surfaced: [KernelTransitionRejection]
 }
 
 struct KernelAwaitingTrait: Codable {
@@ -67,6 +68,313 @@ struct KernelClientEffectByTrait: Codable {
     var repaint: KernelRepaintReason? = nil
 }
 
+enum KernelClientIn: Codable {
+    case registered(KernelClientInRegistered)
+    case dispatch(KernelClientInDispatch)
+    case dispatchHeld(KernelClientInDispatchHeld)
+    case mount(KernelClientInMount)
+    case answer(KernelClientInAnswer)
+    case wake
+    case feedStart
+    case feedStop
+    case feedOpened
+    case feedClosed(KernelClientInFeedClosed)
+    case feedFrame(KernelClientInFeedFrame)
+    case presence(KernelClientInPresence)
+    case enter(KernelClientInEnter)
+    case leave(KernelClientInLeave)
+    case kept(KernelClientInKept)
+    case pause
+    case resume
+    case onScreen(KernelClientInOnScreen)
+
+    private enum Tag: String, CodingKey {
+        case kind = "kind"
+    }
+
+    init(from decoder: Decoder) throws {
+        let tag = try decoder.container(keyedBy: Tag.self).decode(String.self, forKey: .kind)
+        switch tag {
+        case "registered": self = .registered(try KernelClientInRegistered(from: decoder))
+        case "dispatch": self = .dispatch(try KernelClientInDispatch(from: decoder))
+        case "dispatchHeld": self = .dispatchHeld(try KernelClientInDispatchHeld(from: decoder))
+        case "mount": self = .mount(try KernelClientInMount(from: decoder))
+        case "answer": self = .answer(try KernelClientInAnswer(from: decoder))
+        case "wake": self = .wake
+        case "feedStart": self = .feedStart
+        case "feedStop": self = .feedStop
+        case "feedOpened": self = .feedOpened
+        case "feedClosed": self = .feedClosed(try KernelClientInFeedClosed(from: decoder))
+        case "feedFrame": self = .feedFrame(try KernelClientInFeedFrame(from: decoder))
+        case "presence": self = .presence(try KernelClientInPresence(from: decoder))
+        case "enter": self = .enter(try KernelClientInEnter(from: decoder))
+        case "leave": self = .leave(try KernelClientInLeave(from: decoder))
+        case "kept": self = .kept(try KernelClientInKept(from: decoder))
+        case "pause": self = .pause
+        case "resume": self = .resume
+        case "onScreen": self = .onScreen(try KernelClientInOnScreen(from: decoder))
+        default: throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "KernelClientIn has no kind \(tag)"))
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var tag = encoder.container(keyedBy: Tag.self)
+        switch self {
+        case .registered(let value):
+            try tag.encode("registered", forKey: .kind)
+            try value.encode(to: encoder)
+        case .dispatch(let value):
+            try tag.encode("dispatch", forKey: .kind)
+            try value.encode(to: encoder)
+        case .dispatchHeld(let value):
+            try tag.encode("dispatchHeld", forKey: .kind)
+            try value.encode(to: encoder)
+        case .mount(let value):
+            try tag.encode("mount", forKey: .kind)
+            try value.encode(to: encoder)
+        case .answer(let value):
+            try tag.encode("answer", forKey: .kind)
+            try value.encode(to: encoder)
+        case .wake:
+            try tag.encode("wake", forKey: .kind)
+        case .feedStart:
+            try tag.encode("feedStart", forKey: .kind)
+        case .feedStop:
+            try tag.encode("feedStop", forKey: .kind)
+        case .feedOpened:
+            try tag.encode("feedOpened", forKey: .kind)
+        case .feedClosed(let value):
+            try tag.encode("feedClosed", forKey: .kind)
+            try value.encode(to: encoder)
+        case .feedFrame(let value):
+            try tag.encode("feedFrame", forKey: .kind)
+            try value.encode(to: encoder)
+        case .presence(let value):
+            try tag.encode("presence", forKey: .kind)
+            try value.encode(to: encoder)
+        case .enter(let value):
+            try tag.encode("enter", forKey: .kind)
+            try value.encode(to: encoder)
+        case .leave(let value):
+            try tag.encode("leave", forKey: .kind)
+            try value.encode(to: encoder)
+        case .kept(let value):
+            try tag.encode("kept", forKey: .kind)
+            try value.encode(to: encoder)
+        case .pause:
+            try tag.encode("pause", forKey: .kind)
+        case .resume:
+            try tag.encode("resume", forKey: .kind)
+        case .onScreen(let value):
+            try tag.encode("onScreen", forKey: .kind)
+            try value.encode(to: encoder)
+        }
+    }
+}
+
+struct KernelClientInRegistered: Codable {
+    let answer: KernelLegAnswer
+}
+
+struct KernelClientInDispatch: Codable {
+    let trait: String
+    var entityId: String? = nil
+    let event: String
+    var payload: AnyCodable? = nil
+}
+
+struct KernelClientInDispatchHeld: Codable {
+    let trait: String
+    var entityId: String? = nil
+    let event: String
+    let held: UInt64
+}
+
+struct KernelClientInMount: Codable {
+    var route: String? = nil
+    var crumb: String? = nil
+    let seeds: [KernelMountSeed]
+    var payload: AnyCodable? = nil
+}
+
+struct KernelClientInAnswer: Codable {
+    let ask: UInt64
+    let answer: KernelLegAnswer
+}
+
+struct KernelClientInFeedClosed: Codable {
+    let refused: Bool
+}
+
+struct KernelClientInFeedFrame: Codable {
+    var id: String? = nil
+    let data: String
+}
+
+struct KernelClientInPresence: Codable {
+    let away: Bool
+}
+
+struct KernelClientInEnter: Codable {
+    var route: String? = nil
+    let mountKey: String
+    let traits: [String]
+}
+
+struct KernelClientInLeave: Codable {
+    var mountKey: String? = nil
+}
+
+struct KernelClientInKept: Codable {
+    var identity: KernelFrameIdentity? = nil
+    var locale: String? = nil
+}
+
+struct KernelClientInOnScreen: Codable {
+    let trait: String
+    let onScreen: Bool
+}
+
+enum KernelClientOut: Codable {
+    case register
+    case post(KernelClientOutPost)
+    case local(KernelClientOutLocal)
+    case mounted(KernelClientOutMounted)
+    case entered(KernelClientOutEntered)
+    case folded(KernelClientOutFolded)
+    case done(KernelClientOutDone)
+    case failed(KernelClientOutFailed)
+    case nextWake(KernelClientOutNextWake)
+    case openFeed(KernelClientOutOpenFeed)
+    case closeFeed
+    case keepIdentity(KernelClientOutKeepIdentity)
+    case keepLocale(KernelClientOutKeepLocale)
+
+    private enum Tag: String, CodingKey {
+        case kind = "kind"
+    }
+
+    init(from decoder: Decoder) throws {
+        let tag = try decoder.container(keyedBy: Tag.self).decode(String.self, forKey: .kind)
+        switch tag {
+        case "register": self = .register
+        case "post": self = .post(try KernelClientOutPost(from: decoder))
+        case "local": self = .local(try KernelClientOutLocal(from: decoder))
+        case "mounted": self = .mounted(try KernelClientOutMounted(from: decoder))
+        case "entered": self = .entered(try KernelClientOutEntered(from: decoder))
+        case "folded": self = .folded(try KernelClientOutFolded(from: decoder))
+        case "done": self = .done(try KernelClientOutDone(from: decoder))
+        case "failed": self = .failed(try KernelClientOutFailed(from: decoder))
+        case "nextWake": self = .nextWake(try KernelClientOutNextWake(from: decoder))
+        case "openFeed": self = .openFeed(try KernelClientOutOpenFeed(from: decoder))
+        case "closeFeed": self = .closeFeed
+        case "keepIdentity": self = .keepIdentity(try KernelClientOutKeepIdentity(from: decoder))
+        case "keepLocale": self = .keepLocale(try KernelClientOutKeepLocale(from: decoder))
+        default: throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "KernelClientOut has no kind \(tag)"))
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var tag = encoder.container(keyedBy: Tag.self)
+        switch self {
+        case .register:
+            try tag.encode("register", forKey: .kind)
+        case .post(let value):
+            try tag.encode("post", forKey: .kind)
+            try value.encode(to: encoder)
+        case .local(let value):
+            try tag.encode("local", forKey: .kind)
+            try value.encode(to: encoder)
+        case .mounted(let value):
+            try tag.encode("mounted", forKey: .kind)
+            try value.encode(to: encoder)
+        case .entered(let value):
+            try tag.encode("entered", forKey: .kind)
+            try value.encode(to: encoder)
+        case .folded(let value):
+            try tag.encode("folded", forKey: .kind)
+            try value.encode(to: encoder)
+        case .done(let value):
+            try tag.encode("done", forKey: .kind)
+            try value.encode(to: encoder)
+        case .failed(let value):
+            try tag.encode("failed", forKey: .kind)
+            try value.encode(to: encoder)
+        case .nextWake(let value):
+            try tag.encode("nextWake", forKey: .kind)
+            try value.encode(to: encoder)
+        case .openFeed(let value):
+            try tag.encode("openFeed", forKey: .kind)
+            try value.encode(to: encoder)
+        case .closeFeed:
+            try tag.encode("closeFeed", forKey: .kind)
+        case .keepIdentity(let value):
+            try tag.encode("keepIdentity", forKey: .kind)
+            try value.encode(to: encoder)
+        case .keepLocale(let value):
+            try tag.encode("keepLocale", forKey: .kind)
+            try value.encode(to: encoder)
+        }
+    }
+}
+
+struct KernelClientOutPost: Codable {
+    let ask: UInt64
+    let orbital: String
+    let leg: KernelEventRequest
+}
+
+struct KernelClientOutLocal: Codable {
+    let input: UInt64
+    let responses: [KernelEventResponse]
+    let awaiting: [KernelAwaitingTrait]
+}
+
+struct KernelClientOutMounted: Codable {
+    let input: UInt64
+    let seeds: [KernelMountedSeed]
+    let awaiting: [KernelAwaitingTrait]
+}
+
+struct KernelClientOutEntered: Codable {
+    let input: UInt64
+    let seeds: [KernelMountSeed]
+    let left: [String]
+}
+
+struct KernelClientOutFolded: Codable {
+    let input: UInt64
+    let response: KernelEventResponse
+}
+
+struct KernelClientOutDone: Codable {
+    let input: UInt64
+    let responses: [KernelEventResponse]
+    let rejections: [KernelTransitionRejection]
+}
+
+struct KernelClientOutFailed: Codable {
+    let input: UInt64
+    var orbital: String? = nil
+    let message: String
+}
+
+struct KernelClientOutNextWake: Codable {
+    var inMs: UInt64? = nil
+}
+
+struct KernelClientOutOpenFeed: Codable {
+    var since: String? = nil
+}
+
+struct KernelClientOutKeepIdentity: Codable {
+    var identity: KernelFrameIdentity? = nil
+}
+
+struct KernelClientOutKeepLocale: Codable {
+    var locale: String? = nil
+}
+
 struct KernelDeliveryRecord: Codable {
     let event: String
     var payload: AnyCodable? = nil
@@ -95,7 +403,6 @@ struct KernelDispatchWire: Codable {
     let alreadyDelivered: [KernelTupleStringString]
     let awaiting: [KernelAwaitingTrait]
     var statefulLeg: KernelStatefulLegWire? = nil
-    let foldSeeded: [String]
 }
 
 struct KernelEmittedEvent: Codable {
@@ -126,7 +433,9 @@ struct KernelEventRequest: Codable {
     var crumb: String? = nil
     var residence: KernelLegResidence? = nil
     var framesSince: UInt64? = nil
+    var framesProtocol: UInt8? = nil
     var heldPayload: UInt64? = nil
+    var askedUnder: UInt64? = nil
 }
 
 struct KernelEventResponse: Codable {
@@ -153,6 +462,7 @@ struct KernelFiredTick: Codable {
 
 struct KernelFrameDelta: Codable {
     var session: String? = nil
+    var epoch: KernelFrameEpoch? = nil
     let from: UInt64
     let to: UInt64
     let ops: [AnyCodable]
@@ -180,6 +490,11 @@ struct KernelFrameDispatch: Codable {
         try own.encode(trait, forKey: .trait)
         try dispatch.encode(to: encoder)
     }
+}
+
+struct KernelFrameEpoch: Codable {
+    let boot: UInt64
+    let life: UInt32
 }
 
 struct KernelFrameIdentity: Codable {
@@ -227,6 +542,45 @@ struct KernelHopObservation: Codable {
     let entityAfter: AnyCodable
 }
 
+enum KernelLegAnswer: Codable {
+    case answered(KernelLegAnswerAnswered)
+    case unreachable(KernelLegAnswerUnreachable)
+
+    private enum Tag: String, CodingKey {
+        case kind = "kind"
+    }
+
+    init(from decoder: Decoder) throws {
+        let tag = try decoder.container(keyedBy: Tag.self).decode(String.self, forKey: .kind)
+        switch tag {
+        case "answered": self = .answered(try KernelLegAnswerAnswered(from: decoder))
+        case "unreachable": self = .unreachable(try KernelLegAnswerUnreachable(from: decoder))
+        default: throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "KernelLegAnswer has no kind \(tag)"))
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var tag = encoder.container(keyedBy: Tag.self)
+        switch self {
+        case .answered(let value):
+            try tag.encode("answered", forKey: .kind)
+            try value.encode(to: encoder)
+        case .unreachable(let value):
+            try tag.encode("unreachable", forKey: .kind)
+            try value.encode(to: encoder)
+        }
+    }
+}
+
+struct KernelLegAnswerAnswered: Codable {
+    let status: UInt16
+    let body: String
+}
+
+struct KernelLegAnswerUnreachable: Codable {
+    let message: String
+}
+
 enum KernelLegResidence: String, Codable {
     case browser = "browser"
     case server = "server"
@@ -243,8 +597,43 @@ struct KernelMountSeed: Codable {
     let event: KernelLifecycleEvent
 }
 
+struct KernelMountedSeed: Codable {
+    let trait: String
+    let event: String
+    let mode: KernelDispatchMode
+    let response: KernelEventResponse
+}
+
+struct KernelPlannedDispatch: Codable {
+    let legs: [KernelPlannedLeg]
+    let awaiting: [KernelAwaitingTrait]
+    var layer: UInt64? = nil
+}
+
+struct KernelPlannedLeg: Codable {
+    let orbital: String
+    let leg: KernelEventRequest
+    let keepsState: Bool
+    let alreadyDelivered: [KernelTupleStringString]
+}
+
+struct KernelRefusalWire: Codable {
+    var ended: String? = nil
+}
+
 enum KernelRepaintReason: String, Codable {
     case rowsChanged = "rows-changed"
+}
+
+struct KernelReseedLeg: Codable {
+    let orbital: String
+    let leg: KernelEventRequest
+    let foldOnlyOnSuccess: Bool
+}
+
+struct KernelReseedPlan: Codable {
+    let legs: [KernelReseedLeg]
+    let retries: UInt32
 }
 
 struct KernelRoutedLeg: Codable {
@@ -330,6 +719,12 @@ struct KernelServerEffectResult: Codable {
     var code: KernelServerEffectCode? = nil
     var target: String? = nil
     var routed: String? = nil
+}
+
+struct KernelSessionHeld: Codable {
+    let orbital: String
+    var entityId: String? = nil
+    var locale: String? = nil
 }
 
 struct KernelStatefulLegWire: Codable {
