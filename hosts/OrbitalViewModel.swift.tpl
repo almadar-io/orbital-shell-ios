@@ -91,9 +91,6 @@ class OrbitalViewModel: ObservableObject {
     /// web bridge's `crypto.randomUUID()` (`useOrbitalBridge.ts`).
     private let clientId = UUID().uuidString
     private var didStart = false
-    /// The traits this client INITed, per owning orbital, and the route it last opened: what the kernel sets the session up from when the host ends it (EXEC-DIST-9).
-    private var mountedSeeds: [String: [String]] = [:]
-    private var openedRoute: String?
     private var didInitAllTraits = false
     private var liveSubscription: LivePushSubscription?
     /// Drives the kernel's tick clock once per display refresh; nil when the schema declares no ticks.
@@ -474,7 +471,6 @@ class OrbitalViewModel: ObservableObject {
     /// The ONE navigation entry: the kernel `navigate` effect and a renderer's NAVIGATE event both
     /// land here. A path no page declares renders nothing (`default: EmptyView()`) and is logged.
     func navigate(to path: String) {
-        openedRoute = path
         if !OrbitalViewModel.knownRoutes.contains(path) && path != OrbitalViewModel.hostSignInRoute {
             OrbitalViewModel.eventLog.error("navigate to undeclared route \(path, privacy: .public)")
             if let notFound = OrbitalViewModel.notFoundRoute {
@@ -560,11 +556,6 @@ class OrbitalViewModel: ObservableObject {
             return
         }
         OrbitalViewModel.eventLog.info("dispatch \(trait, privacy: .public) \(event, privacy: .public) mode=\(result.mode.rawValue, privacy: .public) states=\(result.response.states.keys.joined(separator: ","), privacy: .public) serverLegs=\(result.serverLegs.count, privacy: .public)")
-        if event == "INIT" {
-            var seeds = mountedSeeds[result.orbital] ?? []
-            if !seeds.contains(trait) { seeds.append(trait) }
-            mountedSeeds[result.orbital] = seeds
-        }
         fold(result: result, requestTrait: trait, entityId: entityId)
     }
 
@@ -826,14 +817,9 @@ class OrbitalViewModel: ObservableObject {
             }
             DispatchQueue.main.async {
                 guard let self = self, let kernel = self.kernel else { completion(first); return }
-                let held = KernelSessionHeld(
-                    orbital: orbital,
-                    mounted: self.mountedSeeds.map { KernelMountedOrbital(orbital: $0.key, seeds: $0.value.map { KernelMountSeed(trait: $0, event: .INIT) }) },
-                    opened: self.openedRoute.map { KernelOpenedRoute(route: $0) }
-                )
                 let plan: KernelReseedPlan
                 do {
-                    plan = try kernel.planReseed(held)
+                    plan = try kernel.planReseed(KernelSessionHeld(orbital: orbital))
                 } catch {
                     completion(.failure(error))
                     return

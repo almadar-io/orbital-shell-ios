@@ -34,6 +34,7 @@ struct KernelAppliedWire: Codable {
     let hostPaints: [KernelClientEffectByTrait]
     let serverLegs: [KernelRoutedLeg]
     var resync: KernelFramesResync? = nil
+    let surfaced: [KernelTransitionRejection]
 }
 
 struct KernelAwaitingTrait: Codable {
@@ -250,12 +251,36 @@ struct KernelMountSeed: Codable {
     let event: KernelLifecycleEvent
 }
 
+struct KernelPlannedDispatch: Codable {
+    let legs: [KernelPlannedLeg]
+    let awaiting: [KernelAwaitingTrait]
+    var layer: UInt64? = nil
+}
+
+struct KernelPlannedLeg: Codable {
+    let orbital: String
+    let leg: KernelEventRequest
+    let keepsState: Bool
+    let alreadyDelivered: [KernelTupleStringString]
+}
+
 struct KernelRefusalWire: Codable {
     var ended: String? = nil
 }
 
 enum KernelRepaintReason: String, Codable {
     case rowsChanged = "rows-changed"
+}
+
+struct KernelReseedLeg: Codable {
+    let orbital: String
+    let leg: KernelEventRequest
+    let foldOnlyOnSuccess: Bool
+}
+
+struct KernelReseedPlan: Codable {
+    let legs: [KernelReseedLeg]
+    let retries: UInt32
 }
 
 struct KernelRoutedLeg: Codable {
@@ -341,6 +366,12 @@ struct KernelServerEffectResult: Codable {
     var code: KernelServerEffectCode? = nil
     var target: String? = nil
     var routed: String? = nil
+}
+
+struct KernelSessionHeld: Codable {
+    let orbital: String
+    var entityId: String? = nil
+    var locale: String? = nil
 }
 
 struct KernelStatefulLegWire: Codable {
