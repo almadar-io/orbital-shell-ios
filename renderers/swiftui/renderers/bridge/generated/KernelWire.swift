@@ -71,6 +71,7 @@ struct KernelClientEffectByTrait: Codable {
 enum KernelClientIn: Codable {
     case registered(KernelClientInRegistered)
     case dispatch(KernelClientInDispatch)
+    case dispatchHeld(KernelClientInDispatchHeld)
     case mount(KernelClientInMount)
     case answer(KernelClientInAnswer)
     case wake
@@ -80,6 +81,9 @@ enum KernelClientIn: Codable {
     case feedClosed(KernelClientInFeedClosed)
     case feedFrame(KernelClientInFeedFrame)
     case presence(KernelClientInPresence)
+    case enter(KernelClientInEnter)
+    case leave(KernelClientInLeave)
+    case kept(KernelClientInKept)
     case pause
     case resume
     case onScreen(KernelClientInOnScreen)
@@ -93,6 +97,7 @@ enum KernelClientIn: Codable {
         switch tag {
         case "registered": self = .registered(try KernelClientInRegistered(from: decoder))
         case "dispatch": self = .dispatch(try KernelClientInDispatch(from: decoder))
+        case "dispatchHeld": self = .dispatchHeld(try KernelClientInDispatchHeld(from: decoder))
         case "mount": self = .mount(try KernelClientInMount(from: decoder))
         case "answer": self = .answer(try KernelClientInAnswer(from: decoder))
         case "wake": self = .wake
@@ -102,6 +107,9 @@ enum KernelClientIn: Codable {
         case "feedClosed": self = .feedClosed(try KernelClientInFeedClosed(from: decoder))
         case "feedFrame": self = .feedFrame(try KernelClientInFeedFrame(from: decoder))
         case "presence": self = .presence(try KernelClientInPresence(from: decoder))
+        case "enter": self = .enter(try KernelClientInEnter(from: decoder))
+        case "leave": self = .leave(try KernelClientInLeave(from: decoder))
+        case "kept": self = .kept(try KernelClientInKept(from: decoder))
         case "pause": self = .pause
         case "resume": self = .resume
         case "onScreen": self = .onScreen(try KernelClientInOnScreen(from: decoder))
@@ -117,6 +125,9 @@ enum KernelClientIn: Codable {
             try value.encode(to: encoder)
         case .dispatch(let value):
             try tag.encode("dispatch", forKey: .kind)
+            try value.encode(to: encoder)
+        case .dispatchHeld(let value):
+            try tag.encode("dispatchHeld", forKey: .kind)
             try value.encode(to: encoder)
         case .mount(let value):
             try tag.encode("mount", forKey: .kind)
@@ -141,6 +152,15 @@ enum KernelClientIn: Codable {
         case .presence(let value):
             try tag.encode("presence", forKey: .kind)
             try value.encode(to: encoder)
+        case .enter(let value):
+            try tag.encode("enter", forKey: .kind)
+            try value.encode(to: encoder)
+        case .leave(let value):
+            try tag.encode("leave", forKey: .kind)
+            try value.encode(to: encoder)
+        case .kept(let value):
+            try tag.encode("kept", forKey: .kind)
+            try value.encode(to: encoder)
         case .pause:
             try tag.encode("pause", forKey: .kind)
         case .resume:
@@ -161,6 +181,13 @@ struct KernelClientInDispatch: Codable {
     var entityId: String? = nil
     let event: String
     var payload: AnyCodable? = nil
+}
+
+struct KernelClientInDispatchHeld: Codable {
+    let trait: String
+    var entityId: String? = nil
+    let event: String
+    let held: UInt64
 }
 
 struct KernelClientInMount: Codable {
@@ -188,6 +215,21 @@ struct KernelClientInPresence: Codable {
     let away: Bool
 }
 
+struct KernelClientInEnter: Codable {
+    var route: String? = nil
+    let mountKey: String
+    let traits: [String]
+}
+
+struct KernelClientInLeave: Codable {
+    var mountKey: String? = nil
+}
+
+struct KernelClientInKept: Codable {
+    var identity: KernelFrameIdentity? = nil
+    var locale: String? = nil
+}
+
 struct KernelClientInOnScreen: Codable {
     let trait: String
     let onScreen: Bool
@@ -198,12 +240,15 @@ enum KernelClientOut: Codable {
     case post(KernelClientOutPost)
     case local(KernelClientOutLocal)
     case mounted(KernelClientOutMounted)
+    case entered(KernelClientOutEntered)
     case folded(KernelClientOutFolded)
     case done(KernelClientOutDone)
     case failed(KernelClientOutFailed)
     case nextWake(KernelClientOutNextWake)
     case openFeed(KernelClientOutOpenFeed)
     case closeFeed
+    case keepIdentity(KernelClientOutKeepIdentity)
+    case keepLocale(KernelClientOutKeepLocale)
 
     private enum Tag: String, CodingKey {
         case kind = "kind"
@@ -216,12 +261,15 @@ enum KernelClientOut: Codable {
         case "post": self = .post(try KernelClientOutPost(from: decoder))
         case "local": self = .local(try KernelClientOutLocal(from: decoder))
         case "mounted": self = .mounted(try KernelClientOutMounted(from: decoder))
+        case "entered": self = .entered(try KernelClientOutEntered(from: decoder))
         case "folded": self = .folded(try KernelClientOutFolded(from: decoder))
         case "done": self = .done(try KernelClientOutDone(from: decoder))
         case "failed": self = .failed(try KernelClientOutFailed(from: decoder))
         case "nextWake": self = .nextWake(try KernelClientOutNextWake(from: decoder))
         case "openFeed": self = .openFeed(try KernelClientOutOpenFeed(from: decoder))
         case "closeFeed": self = .closeFeed
+        case "keepIdentity": self = .keepIdentity(try KernelClientOutKeepIdentity(from: decoder))
+        case "keepLocale": self = .keepLocale(try KernelClientOutKeepLocale(from: decoder))
         default: throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "KernelClientOut has no kind \(tag)"))
         }
     }
@@ -240,6 +288,9 @@ enum KernelClientOut: Codable {
         case .mounted(let value):
             try tag.encode("mounted", forKey: .kind)
             try value.encode(to: encoder)
+        case .entered(let value):
+            try tag.encode("entered", forKey: .kind)
+            try value.encode(to: encoder)
         case .folded(let value):
             try tag.encode("folded", forKey: .kind)
             try value.encode(to: encoder)
@@ -257,6 +308,12 @@ enum KernelClientOut: Codable {
             try value.encode(to: encoder)
         case .closeFeed:
             try tag.encode("closeFeed", forKey: .kind)
+        case .keepIdentity(let value):
+            try tag.encode("keepIdentity", forKey: .kind)
+            try value.encode(to: encoder)
+        case .keepLocale(let value):
+            try tag.encode("keepLocale", forKey: .kind)
+            try value.encode(to: encoder)
         }
     }
 }
@@ -277,6 +334,12 @@ struct KernelClientOutMounted: Codable {
     let input: UInt64
     let seeds: [KernelMountedSeed]
     let awaiting: [KernelAwaitingTrait]
+}
+
+struct KernelClientOutEntered: Codable {
+    let input: UInt64
+    let seeds: [KernelMountSeed]
+    let left: [String]
 }
 
 struct KernelClientOutFolded: Codable {
@@ -302,6 +365,14 @@ struct KernelClientOutNextWake: Codable {
 
 struct KernelClientOutOpenFeed: Codable {
     var since: String? = nil
+}
+
+struct KernelClientOutKeepIdentity: Codable {
+    var identity: KernelFrameIdentity? = nil
+}
+
+struct KernelClientOutKeepLocale: Codable {
+    var locale: String? = nil
 }
 
 struct KernelDeliveryRecord: Codable {
