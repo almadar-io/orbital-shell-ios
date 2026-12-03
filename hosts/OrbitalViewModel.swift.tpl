@@ -17,9 +17,9 @@ class OrbitalViewModel: ObservableObject {
     /// delay: by the trait that will render `main`, and by any other slot name.
     @Published private(set) var awaitingMain: [String: AwaitRender] = [:]
     @Published private(set) var awaitingSlots: [String: AwaitRender] = [:]
-    /// Server legs still in flight per dispatch, and the predictions it raised.
-    private var awaitingLegs: [UUID: Int] = [:]
-    private var awaitingRaised: [UUID: [AwaitRender]] = [:]
+    /// Inputs still awaiting their legs, and the predictions each raised once the busy delay passed.
+    private var awaitingPending: Set<UInt64> = []
+    private var awaitingRaised: [UInt64: [AwaitRender]] = [:]
     /// `traitContent`, with a `skeleton` node for an awaiting trait that has not rendered yet.
     var contentWithAwaiting: [String: AnyCodable] {
         var content = traitContent.mapValues(paintedRowSets)
@@ -92,11 +92,17 @@ class OrbitalViewModel: ObservableObject {
     private let clientId = UUID().uuidString
     private var didStart = false
     private var didInitAllTraits = false
-    private var liveSubscription: LivePushSubscription?
-    /// Drives the kernel's tick clock once per display refresh; nil when the schema declares no ticks.
-    private var frameLoop: OrbitalFrameLoop?
+    /// The traits this page has entered on the port, in entry order; a new identity is a new mount key.
+    private var enteredTraits: [String] = []
+    private var mountGeneration = 0
+    private var mountKey: String { "app#\(mountGeneration)" }
+    private var feedStream: LiveFeedStream?
     private var isForeground = false
-    private var loggedDroppedServerEffects = false
+    /// What each posted input was, for its failure notice only.
+    private var posted: [UInt64: String] = [:]
+    /// The wake the port last named; replaced by every `nextWake`.
+    private var wake: DispatchWorkItem?
+    private let kernelRuns = DispatchQueue(label: "orbital.kernel.run", qos: .userInitiated, attributes: .concurrent)
 
     private static let traitsWithInit: [String] = __TRAITS_WITH_INIT__
     private static let gatedPageTraits: [String: [String]] = __GATED_PAGE_TRAITS__
@@ -265,6 +271,7 @@ class OrbitalViewModel: ObservableObject {
         if routeStack.isEmpty {
             rootRoute = signIn
             navigationPath = NavigationPath()
+            opened(signIn)
         } else {
             routeStack.removeLast()
             navigationPath.removeLast()
@@ -330,24 +337,11 @@ class OrbitalViewModel: ObservableObject {
                     OrbitalViewModel.eventLog.error("kernel snapshot failed: \(String(describing: error), privacy: .public)")
                     self.alertMessage = String(describing: error)
                 }
-                if let json = json {
-                    self.api.register(schemaJSON: json) { result in
-                        DispatchQueue.main.async {
-                            switch result {
-                            case .success(let answer):
-                                do { try kernel.declareTopology(registerAnswerJSON: answer) } catch {
-                                    OrbitalViewModel.eventLog.error("the host's register answer was not taken: \(String(describing: error), privacy: .public)")
-                                }
-                            case .failure(let error):
-                                OrbitalViewModel.eventLog.error("register failed: \(String(describing: error), privacy: .public)")
-                            }
-                        }
-                    }
-                }
                 self.restoreSession()
-                self.openLivePush()
+                self.postKept()
+                self.post(.feedStart, "feed start")
                 self.initAllTraits()
-                self.startFrameLoop(kernel: kernel)
+                self.applyForeground()
                 self.isReady = true
 #if DEBUG
                 self.openInitialRouteIfRequested()
@@ -372,15 +366,6 @@ class OrbitalViewModel: ObservableObject {
         }
     }
 
-    private func openLivePush() {
-        liveSubscription?.cancel()
-        liveSubscription = api.openLivePush(clientId: clientId) { [weak self] item in
-            DispatchQueue.main.async {
-                self?.handleLivePush(item)
-            }
-        }
-    }
-
     /// Binds the session's token; the server verifies it and binds the identity. A different identity
     /// re-enters the app under it, as the web does: the live-push channel reconnects signed and every
     /// trait INITs again. A token refresh of the same identity changes neither.
@@ -388,17 +373,11 @@ class OrbitalViewModel: ObservableObject {
         session = next
         let identityChanged = sessionBinding.apply(next)
         guard identityChanged, reinit, isReady else { return }
-        openLivePush()
+        post(.feedStop, "feed stop")
+        post(.feedStart, "feed start")
+        mountGeneration += 1
         didInitAllTraits = false
         initAllTraits()
-    }
-
-    /// Starts the tick clock's display-link loop when the schema declares any tick (`tickCount`
-    /// is read once; a tickless app never creates a loop). The loop only runs in the foreground.
-    private func startFrameLoop(kernel: OrbitalKernel) {
-        guard kernel.tickCount > 0 else { return }
-        frameLoop = OrbitalFrameLoop { [weak self] nowMs in self?.runFrame(nowMs: nowMs) }
-        applyForeground()
     }
 
     /// `scenePhase == .active`: the tick clock runs only while the app is foregrounded.
@@ -410,48 +389,14 @@ class OrbitalViewModel: ObservableObject {
 
     /// The view lifecycle's report that a trait's rendered output entered or left the screen (`[visible]` ticks, EXEC-TICK-4).
     func setTraitOnScreen(_ traitName: String, _ onScreen: Bool) {
-        kernel?.setTraitOnScreen(traitName, onScreen)
+        post(.onScreen(KernelClientInOnScreen(trait: traitName, onScreen: onScreen)), "\(traitName) on screen \(onScreen)")
     }
 
+    /// The kernel's tick clock runs only while the app is foregrounded; the port then names the next wake, or none.
     private func applyForeground() {
-        guard let kernel = kernel, let frameLoop = frameLoop else { return }
-        if isForeground {
-            kernel.frameResume()
-            frameLoop.start()
-        } else {
-            frameLoop.stop()
-            kernel.framePause()
-        }
-    }
-
-    /// One display refresh: the kernel runs every due tick and hands back ONE envelope, folded
-    /// through the same paths a dispatch uses.
-    private func runFrame(nowMs: UInt64) {
-        guard isReady, let kernel = kernel else { return }
-        switch kernel.frame(nowMs: nowMs) {
-        case .idle:
-            return
-        case .failed(let message):
-            OrbitalViewModel.eventLog.error("frame failed: \(message, privacy: .public)")
-        case .fired(let frame):
-            foldFrame(frame)
-        }
-    }
-
-    /// The tick response folds like a dispatch response; each tick `emit` cascade folds (and posts
-    /// its server leg) exactly like a tapped event on the emitting trait.
-    private func foldFrame(_ frame: KernelFrameResult) {
-        foldResponse(frame.response)
-        for dispatch in frame.dispatches {
-            fold(result: dispatch.dispatch, requestTrait: dispatch.trait, entityId: nil)
-        }
-        for error in frame.errors {
-            OrbitalViewModel.eventLog.error("tick failed: \(error, privacy: .public)")
-        }
-        if frame.droppedServerEffects > 0 && !loggedDroppedServerEffects {
-            loggedDroppedServerEffects = true
-            OrbitalViewModel.eventLog.error("a tick delegated \(frame.droppedServerEffects, privacy: .public) server effect(s); ticks have no server leg, so they were discarded")
-        }
+        guard kernel != nil else { return }
+        post(isForeground ? .resume : .pause, isForeground ? "resume" : "pause")
+        post(.presence(KernelClientInPresence(away: !isForeground)), isForeground ? "present" : "away")
     }
 
     private static func loadBundledResource(_ name: String) -> String? {
@@ -474,16 +419,23 @@ class OrbitalViewModel: ObservableObject {
         if !OrbitalViewModel.knownRoutes.contains(path) && path != OrbitalViewModel.hostSignInRoute {
             OrbitalViewModel.eventLog.error("navigate to undeclared route \(path, privacy: .public)")
             if let notFound = OrbitalViewModel.notFoundRoute {
-                pushRoute(notFound)
+                pushRoute(notFound, opening: path)
                 return
             }
         }
         pushRoute(path)
     }
 
-    private func pushRoute(_ path: String) {
+    /// Shows `path`; the kernel is told the route that was asked for, never the page shown in its place.
+    private func pushRoute(_ path: String, opening asked: String? = nil) {
         routeStack.append(path)
         navigationPath.append(GeneratedApp.Destination.route(path))
+        opened(asked ?? path)
+    }
+
+    /// Every navigation tells the kernel the route it opens; the kernel decides what that posts (EXEC-SEED-2).
+    private func opened(_ route: String) {
+        post(.mount(KernelClientInMount(route: route, seeds: [])), "open \(route)")
     }
 
     /// Routes a renderer-dispatched NAVIGATE envelope (`actionPayload.url`) to `navigate(to:)`.
@@ -509,11 +461,10 @@ class OrbitalViewModel: ObservableObject {
     func initAllTraits() {
         guard !didInitAllTraits else { return }
         didInitAllTraits = true
-        kernel?.remount(traits: OrbitalViewModel.traitsWithInit)
-        for trait in OrbitalViewModel.traitsWithInit {
-            initTrait(trait: trait)
-            sendEvent(trait: trait, event: "INIT")
-        }
+        enteredTraits = OrbitalViewModel.traitsWithInit
+        post(.enter(KernelClientInEnter(mountKey: mountKey, traits: enteredTraits)), "enter")
+        for trait in OrbitalViewModel.traitsWithInit { initTrait(trait: trait) }
+        post(.mount(KernelClientInMount(seeds: OrbitalViewModel.traitsWithInit.map { KernelMountSeed(trait: $0, event: .INIT) })), "mount")
         if let gated = pendingGatedMount {
             pendingGatedMount = nil
             mountGatedPage(path: gated.path, viewer: gated.viewer)
@@ -530,33 +481,141 @@ class OrbitalViewModel: ObservableObject {
         }
         let pending = (OrbitalViewModel.gatedPageTraits[path] ?? []).filter { gatedInitViewer[$0] != viewer }
         if pending.isEmpty { return }
-        kernel?.mount(traits: pending)
+        enteredTraits += pending.filter { !enteredTraits.contains($0) }
+        post(.enter(KernelClientInEnter(mountKey: mountKey, traits: enteredTraits)), "enter \(path)")
         for trait in pending {
             gatedInitViewer[trait] = viewer
             initTrait(trait: trait)
-            sendEvent(trait: trait, event: "INIT")
         }
+        post(.mount(KernelClientInMount(seeds: pending.map { KernelMountSeed(trait: $0, event: .INIT) })), "mount \(path)")
     }
 
-    /// The ONLY dispatch entry point — every control's event and `initTrait`
-    /// route through here (mirrors `ClientKernel::dispatch`). A call before
-    /// the kernel is ready is dropped and logged; nothing can fire before
-    /// `start()` mounts it.
+    /// The ONLY dispatch entry point — every control's event routes through here into the client port. A call before
+    /// the kernel is ready is dropped and logged; nothing can fire before `start()` mounts it.
     func sendEvent(trait: String, event: String, payload: AnyCodable? = nil, entityId: String? = nil) {
+        post(.dispatch(KernelClientInDispatch(trait: trait, entityId: entityId, event: event, payload: payload)), "\(trait)/\(event)")
+    }
+
+    /// Post `input` on the main thread (its order is the post order), run the port off it, then act on what it asks.
+    /// The kernel owns the jobs, their order, the session revival and the rollbacks; this only moves bytes and paints.
+    private func post(_ input: KernelClientIn, _ label: String) {
         guard let kernel = kernel else {
-            OrbitalViewModel.eventLog.error("dispatch \(trait, privacy: .public) \(event, privacy: .public) dropped: kernel not ready")
+            OrbitalViewModel.eventLog.error("\(label, privacy: .public) dropped: kernel not ready")
             return
         }
-        let payloadJSON = payload.flatMap { try? JSONEncoder().encode($0) }.flatMap { String(data: $0, encoding: .utf8) }
-        let result: KernelDispatchResult
         do {
-            result = try kernel.dispatch(trait: trait, entityId: entityId, event: event, payloadJSON: payloadJSON)
+            posted[try kernel.post(input)] = label
         } catch {
+            OrbitalViewModel.eventLog.error("post refused: \(label, privacy: .public): \(String(describing: error), privacy: .public)")
             alertMessage = String(describing: error)
             return
         }
-        OrbitalViewModel.eventLog.info("dispatch \(trait, privacy: .public) \(event, privacy: .public) mode=\(result.mode.rawValue, privacy: .public) states=\(result.response.states.keys.joined(separator: ","), privacy: .public) serverLegs=\(result.serverLegs.count, privacy: .public)")
-        fold(result: result, requestTrait: trait, entityId: entityId)
+        runAndDrain(kernel)
+    }
+
+    private func runAndDrain(_ kernel: OrbitalKernel) {
+        kernelRuns.async { [weak self] in
+            kernel.run(nowMs: DispatchTime.now().uptimeNanoseconds / 1_000_000)
+            let outs = Result { try kernel.take() }
+            DispatchQueue.main.async {
+                switch outs {
+                case .success(let outs): outs.forEach { self?.act($0) }
+                case .failure(let error):
+                    OrbitalViewModel.eventLog.error("the port's outs were not read: \(String(describing: error), privacy: .public)")
+                    self?.alertMessage = String(describing: error)
+                }
+            }
+        }
+    }
+
+    /// One thing the port asks: raw HTTP for `register` and `post`, paint for `local` and `done`, one timer for `nextWake`.
+    private static let kept = UserDefaults(suiteName: "orbital.kept") ?? .standard
+    private static let keptIdentity = "identity"
+    private static let keptLocale = "locale"
+
+    /// Hand the kernel what it kept at the last start; it takes them only while no server frame set them.
+    private func postKept() {
+        var identity: KernelFrameIdentity? = nil
+        if let data = Self.kept.data(forKey: Self.keptIdentity) {
+            do {
+                identity = try JSONDecoder().decode(KernelFrameIdentity.self, from: data)
+            } catch {
+                OrbitalViewModel.eventLog.error("the kept identity is not a KernelFrameIdentity: \(String(describing: error), privacy: .public)")
+            }
+        }
+        let locale = Self.kept.string(forKey: Self.keptLocale)
+        if identity != nil || locale != nil {
+            post(.kept(KernelClientInKept(identity: identity, locale: locale)), "kept")
+        }
+    }
+
+    private func act(_ out: KernelClientOut) {
+        switch out {
+        case .register:
+            guard let programFile = Bundle.main.url(forResource: "resolved_schema", withExtension: "json") else {
+                post(.registered(KernelClientInRegistered(answer: .unreachable(KernelLegAnswerUnreachable(message: "resolved_schema.json is missing from the app bundle")))), "register")
+                return
+            }
+            api.register(programFile: programFile) { [weak self] answer in
+                DispatchQueue.main.async { self?.post(.registered(KernelClientInRegistered(answer: answer)), "register") }
+            }
+        case .post(let post):
+            api.postLeg(post.leg, orbital: post.orbital) { [weak self] answer in
+                DispatchQueue.main.async { self?.post(.answer(KernelClientInAnswer(ask: post.ask, answer: answer)), "answer \(post.ask) (\(post.orbital)/\(post.leg.event))") }
+            }
+        case .local(let local):
+            local.responses.forEach(foldResponse)
+            raiseAwaiting(local.input, local.awaiting.flatMap(AwaitRenders.matching))
+        case .mounted(let mounted):
+            mounted.seeds.forEach { foldResponse($0.response) }
+            raiseAwaiting(mounted.input, mounted.awaiting.flatMap(AwaitRenders.matching))
+        case .awaiting(let more):
+            raiseAwaiting(more.input, more.awaiting.flatMap(AwaitRenders.matching))
+        case .entered(let entered):
+            if !entered.left.isEmpty {
+                OrbitalViewModel.eventLog.info("left the page: \(entered.left.joined(separator: ", "), privacy: .public)")
+            }
+            if !entered.seeds.isEmpty {
+                post(.mount(KernelClientInMount(seeds: entered.seeds)), "mount entered")
+            }
+        case .folded(let folded):
+            foldResponse(folded.response)
+        case .done(let done):
+            let label = posted.removeValue(forKey: done.input) ?? "input \(done.input)"
+            done.responses.forEach(foldResponse)
+            for rejection in done.rejections {
+                OrbitalViewModel.eventLog.warning("\(label, privacy: .public): \(String(describing: rejection.code), privacy: .public) trait=\(rejection.trait ?? "-", privacy: .public) event=\(rejection.event ?? "-", privacy: .public) from=\(rejection.from ?? "-", privacy: .public)")
+            }
+            clearAwaiting(done.input)
+        case .failed(let failed):
+            let label = posted.removeValue(forKey: failed.input) ?? "input \(failed.input)"
+            let place = failed.orbital.map { " on \($0)" } ?? ""
+            clearAwaiting(failed.input)
+            OrbitalViewModel.eventLog.error("failed \(label, privacy: .public)\(place, privacy: .public): \(failed.message, privacy: .public)")
+            alertMessage = failed.message
+        case .keepIdentity(let keep):
+            if let identity = keep.identity, let data = try? JSONEncoder().encode(identity) {
+                Self.kept.set(data, forKey: Self.keptIdentity)
+            } else if keep.identity == nil {
+                Self.kept.removeObject(forKey: Self.keptIdentity)
+            } else {
+                OrbitalViewModel.eventLog.error("the identity to keep did not encode")
+            }
+        case .keepLocale(let keep):
+            if let locale = keep.locale { Self.kept.set(locale, forKey: Self.keptLocale) } else { Self.kept.removeObject(forKey: Self.keptLocale) }
+        case .openFeed(let open):
+            openFeed(since: open.since)
+        case .closeFeed:
+            feedStream?.cancel()
+            feedStream = nil
+        case .nextWake(let next):
+            wake?.cancel()
+            wake = next.inMs.map { delay in
+                let item = DispatchWorkItem { [weak self] in self?.post(.wake, "wake") }
+                DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(Int(delay)), execute: item)
+                return item
+            }
+        }
     }
 
     /// The one fold of a kernel `EventResponse` into view-model state: a
@@ -583,89 +642,38 @@ class OrbitalViewModel: ObservableObject {
         paintGeneration += 1
     }
 
-    /// The ONE fold every dispatch (local, live-push) runs through. The
-    /// local `response` applies immediately regardless of mode (render-ui
-    /// IS the UI); the resolved `DispatchMode` then decides the server leg's
-    /// fate (`orbital_core::runtime::dispatch_mode`, the one rule).
-    /// `emittedEvents` is informational only — the kernel already fanned
-    /// every emit out to its listeners inside this same dispatch call, so it
-    /// is never re-dispatched here.
-    private func fold(result: KernelDispatchResult, requestTrait: String, entityId: String?) {
-        foldResponse(result.response)
-        guard let kernel = kernel else { return }
-        let plan: KernelPlannedDispatch
-        do {
-            plan = try kernel.planDispatch(result)
-        } catch {
-            alertMessage = String(describing: error)
-            return
-        }
-        let awaitToken = beginAwaiting(plan.awaiting.flatMap(AwaitRenders.matching), legs: plan.legs.count)
-
-        switch result.mode {
-        case .hybridClientOnly:
-            // A `local` seed only carries a leg when its cascade reached a
-            // server-bound trait (a persistor); the kernel planned it, so it
-            // is posted and applied/abandoned like any leg.
-            for planned in plan.legs {
-                let leg = planned.leg
-                OrbitalViewModel.eventLog.info("posting cascade server leg for local seed \(requestTrait, privacy: .public) \(leg.event, privacy: .public)")
-                postServerLeg(planned, requestTrait: requestTrait) { [weak self] outcome in
-                    self?.endAwaitingLeg(awaitToken)
-                    if case .failed(let message) = outcome {
-                        OrbitalViewModel.eventLog.error("hybridClientOnly cascade leg failed for \(requestTrait, privacy: .public): \(message, privacy: .public)")
-                        self?.restoreOnServerFailure(message: message, trait: leg.targetTrait ?? requestTrait, event: result.seed.event, entityId: entityId, snapshot: result.snapshot)
-                    }
-                }
-            }
-        case .runtimeOptimistic:
-            for planned in plan.legs {
-                postServerLeg(planned, requestTrait: requestTrait) { [weak self] outcome in
-                    self?.endAwaitingLeg(awaitToken)
-                    if case .failed(let message) = outcome {
-                        self?.restoreOnServerFailure(message: message, trait: requestTrait, event: result.seed.event, entityId: entityId, snapshot: result.snapshot)
-                    }
-                }
-            }
-        case .persistedAwaited:
-            for planned in plan.legs {
-                let leg = planned.leg
-                postServerLeg(planned, requestTrait: requestTrait) { [weak self] outcome in
-                    self?.endAwaitingLeg(awaitToken)
-                    if case .failed(let message) = outcome {
-                        OrbitalViewModel.eventLog.error("persistedAwaited leg failed for \(requestTrait, privacy: .public): \(message, privacy: .public)")
-                        self?.restoreOnServerFailure(message: message, trait: leg.targetTrait ?? requestTrait, event: result.seed.event, entityId: entityId, snapshot: result.snapshot)
-                    }
+    /// Open the stream the port asked for and post what it reports, raw; the port reads, dedupes and reopens it.
+    private func openFeed(since: String?) {
+        feedStream?.cancel()
+        feedStream = api.openFeed(clientId: clientId, since: since) { [weak self] event in
+            DispatchQueue.main.async {
+                switch event {
+                case .opened: self?.post(.feedOpened, "feed opened")
+                case .frame(let id, let data): self?.post(.feedFrame(KernelClientInFeedFrame(id: id, data: data)), "feed frame \(id ?? "")")
+                case .closed(let refused): self?.post(.feedClosed(KernelClientInFeedClosed(refused: refused)), "feed closed")
                 }
             }
         }
     }
 
-    /// Raise `predicted` once the dispatch's legs outlast the theme's busy delay (never when the
-    /// theme turns the awaiting skeleton off); nil when nothing is predicted or nothing is posted.
-    private func beginAwaiting(_ predicted: [AwaitRender], legs: Int) -> UUID? {
-        guard theme.motion.awaitingSkeleton, legs > 0, !predicted.isEmpty else { return nil }
-        let token = UUID()
-        awaitingLegs[token] = legs
+    /// Raise `predicted` once input `input`'s legs outlast the theme's busy delay (never when the theme turns the
+    /// awaiting skeleton off); an input that later awaits more (`awaiting`) adds to what it raised.
+    private func raiseAwaiting(_ input: UInt64, _ predicted: [AwaitRender]) {
+        guard theme.motion.awaitingSkeleton, !predicted.isEmpty else { return }
+        awaitingPending.insert(input)
         DispatchQueue.main.asyncAfter(deadline: .now() + theme.motion.busyDelay) { [weak self] in
-            guard let self = self, self.awaitingLegs[token] != nil else { return }
-            self.awaitingRaised[token] = predicted
+            guard let self = self, self.awaitingPending.contains(input) else { return }
+            self.awaitingRaised[input, default: []] += predicted
             for render in predicted {
                 if Self.framesTrait(render) { self.awaitingMain[render.trait] = render } else { self.awaitingSlots[render.slot] = render }
             }
         }
-        return token
     }
 
-    /// One leg of the dispatch settled; the last one clears the skeletons it raised.
-    private func endAwaitingLeg(_ token: UUID?) {
-        guard let token = token, let left = awaitingLegs[token] else { return }
-        if left > 1 {
-            awaitingLegs[token] = left - 1
-            return
-        }
-        awaitingLegs[token] = nil
-        for render in awaitingRaised.removeValue(forKey: token) ?? [] {
+    /// Input `input` settled or failed: clear the skeletons it raised.
+    private func clearAwaiting(_ input: UInt64) {
+        awaitingPending.remove(input)
+        for render in awaitingRaised.removeValue(forKey: input) ?? [] {
             if Self.framesTrait(render) { awaitingMain[render.trait] = nil } else { awaitingSlots[render.slot] = nil }
         }
     }
@@ -680,238 +688,6 @@ class OrbitalViewModel: ObservableObject {
     func dismissSlots(where matches: (String) -> Bool) {
         uiSlots.keys.filter(matches).forEach { uiSlots.removeValue(forKey: $0) }
         awaitingSlots.keys.filter(matches).forEach { awaitingSlots.removeValue(forKey: $0) }
-    }
-
-    private enum ServerLegOutcome {
-        case applied
-        case failed(String)
-    }
-
-    /// POSTs `leg` and, on a successful response, folds it into the kernel
-    /// (`applyServerResponse`) — the fold lands server-assigned data (ids,
-    /// frame deltas) for the NEXT render, it does not replace what the
-    /// local response already presented THIS call. Each leg the fold itself
-    /// owes the host (an own continuation such as a refetch after a persist's
-    /// success) is then posted and folded in turn, in order, until none is
-    /// owed (EXEC-DIST-10), exactly as the native `ClientKernel` does; a failed
-    /// owed leg alerts and never rolls back the confirmed leg that owed it.
-    /// `outcome` reports back so each mode in `fold` decides its own
-    /// rollback/alert policy.
-    private func postServerLeg(
-        _ planned: KernelPlannedLeg,
-        requestTrait: String,
-        outcome: @escaping (ServerLegOutcome) -> Void
-    ) {
-        guard let kernel = kernel else {
-            outcome(.failed("the kernel is not ready"))
-            return
-        }
-        let leg: KernelServerLeg
-        do {
-            leg = planned.keepsState ? planned.leg : try kernel.statefulLeg(planned.leg)
-        } catch {
-            outcome(.failed(String(describing: error)))
-            return
-        }
-        postAndApplyLeg(leg, requestTrait: requestTrait, orbital: planned.orbital, alreadyDelivered: planned.alreadyDelivered) { [weak self] result, owed in
-            if case .failed = result {
-                outcome(result)
-                return
-            }
-            self?.postOwedLegs(owed, requestTrait: requestTrait) { [weak self] owedResult in
-                if case .failed(let message) = owedResult {
-                    OrbitalViewModel.eventLog.error("a leg owed by the fold of \(requestTrait, privacy: .public) failed: \(message, privacy: .public)")
-                    self?.alertMessage = message
-                }
-                outcome(.applied)
-            }
-        }
-    }
-
-    /// Posts the legs a fold owes the host, first to last; a leg's own fold appends the legs it owes behind them.
-    private func postOwedLegs(_ owed: [KernelRoutedLeg], requestTrait: String, outcome: @escaping (ServerLegOutcome) -> Void) {
-        guard let next = owed.first else {
-            outcome(.applied)
-            return
-        }
-        postAndApplyLeg(next.leg, requestTrait: requestTrait, orbital: next.orbital, alreadyDelivered: []) { [weak self] result, more in
-            if case .failed = result {
-                outcome(result)
-                return
-            }
-            self?.postOwedLegs(Array(owed.dropFirst()) + more, requestTrait: requestTrait, outcome: outcome)
-        }
-    }
-
-    private func postAndApplyLeg(
-        _ leg: KernelServerLeg,
-        requestTrait: String,
-        orbital: String,
-        alreadyDelivered: [KernelTraitEventPair],
-        outcome: @escaping (ServerLegOutcome, [KernelRoutedLeg]) -> Void
-    ) {
-        postReseeding(leg, orbital: orbital, requestTrait: requestTrait) { [weak self] result in
-            DispatchQueue.main.async {
-                guard let self = self, let kernel = self.kernel else { return }
-                switch result {
-                case .success(let posted) where posted.response.success:
-                    let applied: KernelAppliedResult
-                    do {
-                        applied = try kernel.applyServerResponse(responseJSON: posted.json, alreadyDelivered: alreadyDelivered)
-                    } catch {
-                        outcome(.failed(String(describing: error)), [])
-                        return
-                    }
-                    // `KernelTraitEventPair.event` carries the NEW STATE here
-                    // (see `orbital_kernel_apply_server_response`'s doc comment).
-                    for pair in applied.applied {
-                        self.states[pair.trait] = pair.event
-                    }
-                    self.foldResponse(applied.response)
-                    if let resync = applied.resync {
-                        self.resyncFrames(resync, orbital: orbital, requestTrait: requestTrait)
-                    }
-                    OrbitalViewModel.eventLog.info("applied server response for \(requestTrait, privacy: .public): \(applied.applied.map { $0.trait }.joined(separator: ","), privacy: .public)")
-                    outcome(.applied, applied.serverLegs)
-                case .success(let posted):
-                    outcome(.failed(posted.response.error ?? posted.response.guardFailed ?? "Event failed"), [])
-                case .failure(let error):
-                    outcome(.failed(error.localizedDescription), [])
-                }
-            }
-        }
-    }
-
-    /// The host numbered frames past the version the kernel holds: post the `$FRAMES` request the kernel builds and fold the snapshot it answers.
-    private func resyncFrames(_ resync: KernelFramesResync, orbital: String, requestTrait: String) {
-        guard let kernel = kernel else { return }
-        let ask: KernelServerLeg
-        do {
-            ask = try kernel.resyncLeg(session: resync.session, since: resync.since)
-        } catch {
-            alertMessage = String(describing: error)
-            return
-        }
-        postReseeding(ask, orbital: orbital, requestTrait: requestTrait) { [weak self] result in
-            DispatchQueue.main.async {
-                guard let self = self, let kernel = self.kernel, case .success(let posted) = result, posted.response.success else { return }
-                do {
-                    self.foldResponse(try kernel.applyServerResponse(responseJSON: posted.json, alreadyDelivered: []).response)
-                } catch {
-                    self.alertMessage = String(describing: error)
-                }
-            }
-        }
-    }
-
-    private typealias PostedLeg = Result<(json: String, response: KernelEventResponse), Error>
-
-    /// Posts `leg`; when the host ended this client's session (`409 SESSION_ENDED`, EXEC-DIST-9) the mounts the kernel plans
-    /// to set it up again are posted, each answer folded, and the leg as many more times as the plan says (G-CROSS-926).
-    /// The plan is the kernel's: this only carries it.
-    private func postReseeding(_ leg: KernelServerLeg, orbital: String, requestTrait: String, completion: @escaping (PostedLeg) -> Void) {
-        api.postServerLeg(leg, orbital: orbital, requestTrait: requestTrait) { [weak self] first in
-            guard case .failure(let error) = first, error is OrbitalSessionEnded else {
-                completion(first)
-                return
-            }
-            DispatchQueue.main.async {
-                guard let self = self, let kernel = self.kernel else { completion(first); return }
-                let plan: KernelReseedPlan
-                do {
-                    plan = try kernel.planReseed(KernelSessionHeld(orbital: orbital))
-                } catch {
-                    completion(.failure(error))
-                    return
-                }
-                self.post(reseed: plan.legs[...], requestTrait: requestTrait) { failure in
-                    if let failure = failure {
-                        completion(.failure(failure))
-                        return
-                    }
-                    self.post(again: Int(plan.retries), leg: leg, orbital: orbital, requestTrait: requestTrait, last: first, completion: completion)
-                }
-            }
-        }
-    }
-
-    /// Posts the kernel's reseed legs in order, folding each answer; the first failure ends the run.
-    private func post(reseed legs: ArraySlice<KernelReseedLeg>, requestTrait: String, completion: @escaping (Error?) -> Void) {
-        guard let next = legs.first else {
-            completion(nil)
-            return
-        }
-        api.postServerLeg(next.leg, orbital: next.orbital, requestTrait: requestTrait) { [weak self] result in
-            DispatchQueue.main.async {
-                guard let self = self, let kernel = self.kernel else { return }
-                switch result {
-                case .success(let posted):
-                    if posted.response.success || !next.foldOnlyOnSuccess {
-                        do {
-                            self.foldResponse(try kernel.applyServerResponse(responseJSON: posted.json, alreadyDelivered: []).response)
-                        } catch {
-                            completion(error)
-                            return
-                        }
-                    }
-                    self.post(reseed: legs.dropFirst(), requestTrait: requestTrait, completion: completion)
-                case .failure(let error):
-                    completion(error)
-                }
-            }
-        }
-    }
-
-    /// Posts `leg` again, up to `attempts` times, while the host still refuses it as ended.
-    private func post(again attempts: Int, leg: KernelServerLeg, orbital: String, requestTrait: String, last: PostedLeg, completion: @escaping (PostedLeg) -> Void) {
-        guard attempts > 0 else {
-            completion(last)
-            return
-        }
-        api.postServerLeg(leg, orbital: orbital, requestTrait: requestTrait) { [weak self] result in
-            if case .failure(let error) = result, error is OrbitalSessionEnded {
-                self?.post(again: attempts - 1, leg: leg, orbital: orbital, requestTrait: requestTrait, last: result, completion: completion)
-            } else {
-                completion(result)
-            }
-        }
-    }
-
-    /// `RuntimeOptimistic` rollback: restores the pre-dispatch snapshot the
-    /// kernel itself captured (`dispatch`'s own `snapshot` field) and
-    /// reflects its state back into `states`, then surfaces the failure the
-    /// way a failed response is surfaced today (alert + a logged error).
-    private func restoreOnServerFailure(message: String, trait: String, event: String, entityId: String?, snapshot: KernelTraitSnapshot?) {
-        OrbitalViewModel.eventLog.error("restoring \(trait, privacy: .public) after server error: \(message, privacy: .public)")
-        if let kernel = kernel, let snapshot = snapshot {
-            states[trait] = snapshot.state
-            do {
-                foldResponse(try kernel.restore(trait: trait, entityId: entityId, snapshot: snapshot))
-            } catch {
-                OrbitalViewModel.eventLog.error("restore of \(trait, privacy: .public) failed: \(String(describing: error), privacy: .public)")
-            }
-        }
-        alertMessage = message
-    }
-
-    /// Live-push handler — feeds a pushed event through the SAME fold path a
-    /// local dispatch uses. Ignores an item this client's own dispatch
-    /// already produced (echo, matched by `clientId`) and any item with no
-    /// trait to dispatch to. Called already hopped onto the main thread.
-    private func handleLivePush(_ item: LiveBroadcastItem) {
-        guard let kernel = kernel else { return }
-        guard item.originClientId != clientId else { return }
-        guard let trait = item.source?.trait else { return }
-        let payloadJSON = item.payload.flatMap { try? JSONEncoder().encode($0) }.flatMap { String(data: $0, encoding: .utf8) }
-        let result: KernelDispatchResult
-        do {
-            result = try kernel.dispatch(trait: trait, entityId: nil, event: item.event, payloadJSON: payloadJSON)
-        } catch {
-            OrbitalViewModel.eventLog.error("livepush \(trait, privacy: .public) \(item.event, privacy: .public) failed: \(String(describing: error), privacy: .public)")
-            return
-        }
-        OrbitalViewModel.eventLog.info("livepush \(trait, privacy: .public) \(item.event, privacy: .public) mode=\(result.mode.rawValue, privacy: .public)")
-        fold(result: result, requestTrait: trait, entityId: nil)
     }
 
 #if DEBUG
@@ -930,6 +706,7 @@ class OrbitalViewModel: ObservableObject {
         routeStack = []
         rootRoute = path
         navigationPath = NavigationPath()
+        opened(path)
     }
 #endif
 

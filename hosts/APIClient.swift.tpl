@@ -1,35 +1,43 @@
 import Foundation
 
-/// One live-broadcast item — `GET /api/events`'s `data:` line, mirrors
-/// `@almadar/core`'s `LiveBroadcastItem` (event/payload/source/originClientId).
-struct LiveBroadcastItem: Decodable {
-    let event: String
-    let payload: AnyCodable?
-    let source: KernelEventSource?
-    let originClientId: String?
+/// What one live stream reports; the caller posts each into the client port.
+enum LiveFeedEvent {
+    case opened
+    case frame(id: String?, data: String)
+    case closed(refused: Bool)
 }
 
-/// A running `GET /api/events` subscription. `cancel()` (or `deinit`) stops
-/// the reconnect loop and the underlying stream task.
-final class LivePushSubscription {
-    private let task: Task<Void, Never>
+/// One `/api/events` stream the client port asked for. `cancel()` (or `deinit`) closes it and silences its reports.
+final class LiveFeedStream {
+    private let lock = NSLock()
+    private var isCancelled = false
+    private var task: Task<Void, Never>?
 
-    fileprivate init(task: Task<Void, Never>) {
+    var cancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return isCancelled
+    }
+
+    fileprivate func attach(_ task: Task<Void, Never>) {
+        lock.lock()
         self.task = task
+        let stop = isCancelled
+        lock.unlock()
+        if stop { task.cancel() }
     }
 
     func cancel() {
-        task.cancel()
+        lock.lock()
+        isCancelled = true
+        let running = task
+        lock.unlock()
+        running?.cancel()
     }
 
     deinit {
-        task.cancel()
+        task?.cancel()
     }
-}
-
-/// The host refused a leg because it no longer holds this client's session (`409 SESSION_ENDED`, EXEC-DIST-9).
-struct OrbitalSessionEnded: Error {
-    let reason: String
 }
 
 class OrbitalAPI {
@@ -61,126 +69,138 @@ class OrbitalAPI {
         }
     }
 
-    /// Posts a kernel-produced server leg (`KernelServerLeg`, mirrors
-    /// `orbital_core::EventRequest`) to the canonical `POST
-    /// /api/orbitals/:orbital/events` route (ledger §156/A8a) — `orbital` is the
-    /// owning orbital the kernel reported for the dispatched trait
-    /// (`KernelDispatchResult.orbital`), never a baked constant — and decodes
-    /// the response as `KernelEventResponse` (mirrors
-    /// `orbital_core::EventResponse`) — hands back the raw JSON too, since
-    /// `OrbitalKernel.applyServerResponse` takes the wire string, not the
-    /// decoded struct. The route itself resolves the trait to dispatch from
-    /// the body (`targetTrait`, else `traits[0].trait`) — no client-side
-    /// per-trait URL table.
-    func postServerLeg(
-        _ leg: KernelServerLeg,
-        orbital: String,
-        requestTrait: String,
-        completion: @escaping (Result<(json: String, response: KernelEventResponse), Error>) -> Void
-    ) {
+    /// Posts one leg the client port asked for to `POST /api/orbitals/:orbital/events` and hands back the raw answer:
+    /// its HTTP status and body, undecoded. The kernel reads it (success, refusal, ended session); this never does.
+    func postLeg(_ leg: KernelServerLeg, orbital: String, completion: @escaping (KernelLegAnswer) -> Void) {
         guard let encodedOrbital = orbital.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))),
               let url = URL(string: "\(baseUrl)/api/orbitals/\(encodedOrbital)/events") else {
-            completion(.failure(NSError(domain: "OrbitalAPI", code: 1, userInfo: [NSLocalizedDescriptionKey: "invalid orbital events URL"])))
+            completion(.unreachable(KernelLegAnswerUnreachable(message: "invalid orbital events URL")))
             return
         }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        authorize(&request)
-        request.httpBody = try? JSONEncoder().encode(leg)
-        URLSession.shared.dataTask(with: request) { data, httpResponse, error in
-            if let error = error {
-                completion(.failure(error))
-                return
-            }
-            guard let data = data, let json = String(data: data, encoding: .utf8) else {
-                completion(.failure(NSError(domain: "OrbitalAPI", code: 2, userInfo: [NSLocalizedDescriptionKey: "empty response body"])))
-                return
-            }
-            do {
-                if let status = (httpResponse as? HTTPURLResponse)?.statusCode {
-                    let refusal = try OrbitalKernel.refusalOfAnswer(status: status, body: json)
-                    if let reason = refusal.ended {
-                        completion(.failure(OrbitalSessionEnded(reason: reason)))
-                        return
-                    }
-                }
-                let response = try JSONDecoder().decode(KernelEventResponse.self, from: data)
-                completion(.success((json, response)))
-            } catch {
-                completion(.failure(error))
-            }
-        }.resume()
+        let body: Data
+        do {
+            body = try JSONEncoder().encode(leg)
+        } catch {
+            completion(.unreachable(KernelLegAnswerUnreachable(message: "the leg did not encode: \(error)")))
+            return
+        }
+        send(url: url, body: body, completion: completion)
     }
 
-    /// Tell the host the program this client runs (`POST /api/orbitals/register`) and hand back its answer, which declares
-    /// whether it holds the circuit state. A host with no such route (404/405) declares nothing: the answer is `{}`, the
-    /// client keeps carrying the circuit state, and that is logged.
-    func register(schemaJSON: String, completion: @escaping (Result<String, Error>) -> Void) {
+    /// Tells the host the program this client runs (`POST /api/orbitals/register`): the bundled resolved program file the
+    /// kernel was made from, posted as it is (memory-mapped, never decoded); the kernel reads the raw answer.
+    func register(programFile: URL, completion: @escaping (KernelLegAnswer) -> Void) {
         guard let url = URL(string: "\(baseUrl)/api/orbitals/register") else {
-            completion(.failure(NSError(domain: "OrbitalAPI", code: 1, userInfo: [NSLocalizedDescriptionKey: "invalid register URL"])))
+            completion(.unreachable(KernelLegAnswerUnreachable(message: "invalid register URL")))
             return
         }
+        var body = Data("{\"schema\":".utf8)
+        do {
+            body.append(try Data(contentsOf: programFile, options: .mappedIfSafe))
+        } catch {
+            completion(.unreachable(KernelLegAnswerUnreachable(message: "the program file was not read: \(error)")))
+            return
+        }
+        body.append(Data("}".utf8))
+        send(url: url, body: body, completion: completion)
+    }
+
+    private func send(url: URL, body: Data, completion: @escaping (KernelLegAnswer) -> Void) {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         authorize(&request)
-        request.httpBody = Data("{\"schema\":\(schemaJSON)}".utf8)
+        request.httpBody = body
         URLSession.shared.dataTask(with: request) { data, response, error in
             if let error = error {
-                completion(.failure(error))
+                completion(.unreachable(KernelLegAnswerUnreachable(message: error.localizedDescription)))
                 return
             }
-            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            if status == 404 || status == 405 {
-                NSLog("the host has no register route and declared no topology: its circuit state is carried on every leg")
-                completion(.success("{}"))
+            guard let status = (response as? HTTPURLResponse)?.statusCode else {
+                completion(.unreachable(KernelLegAnswerUnreachable(message: "no HTTP response")))
                 return
             }
-            guard let data = data, let json = String(data: data, encoding: .utf8) else {
-                completion(.failure(NSError(domain: "OrbitalAPI", code: 2, userInfo: [NSLocalizedDescriptionKey: "empty response body"])))
-                return
-            }
-            completion(.success(json))
+            completion(.answered(KernelLegAnswerAnswered(status: UInt16(status), body: data.map { String(decoding: $0, as: UTF8.self) } ?? "")))
         }.resume()
     }
 
-    /// `GET /api/events` line reader (SSE `data:` lines decoded as
-    /// `LiveBroadcastItem`), reconnecting with exponential backoff; a parse
-    /// error on one line is logged and skipped, never a crash.
-    @discardableResult
-    func openLivePush(clientId: String, onItem: @escaping (LiveBroadcastItem) -> Void) -> LivePushSubscription {
+    /// Opens `clientId`'s live stream the web's way (`POST /api/events/ticket`, then `GET /api/events` with the ticket,
+    /// resuming after `since`) and reports each frame raw: its SSE id and data text. The client port reads, orders and
+    /// reopens; this only moves bytes. A stream that never opened is reported refused.
+    func openFeed(clientId: String, since: String?, report: @escaping (LiveFeedEvent) -> Void) -> LiveFeedStream {
+        let stream = LiveFeedStream()
         let baseUrl = self.baseUrl
-        let task = Task.detached(priority: .background) { [weak self] in
-            var backoffNanos: UInt64 = 1_000_000_000
-            while !Task.isCancelled {
-                guard let url = URL(string: "\(baseUrl)/api/events?clientId=\(clientId)") else { return }
+        let authToken = self.authToken
+        let task = Task.detached(priority: .utility) {
+            func deliver(_ event: LiveFeedEvent) {
+                if !stream.cancelled { report(event) }
+            }
+            func request(_ path: String, _ query: [URLQueryItem], method: String) -> URLRequest? {
+                guard var components = URLComponents(string: "\(baseUrl)\(path)") else { return nil }
+                components.queryItems = query
+                guard let url = components.url else { return nil }
                 var request = URLRequest(url: url)
-                if let authToken = self?.authToken {
-                    request.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization")
+                request.httpMethod = method
+                if let authToken = authToken { request.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization") }
+                return request
+            }
+            struct Ticket: Decodable { let ticket: String }
+            var opened = false
+            do {
+                guard let mint = request("/api/events/ticket", [URLQueryItem(name: "clientId", value: clientId)], method: "POST") else {
+                    deliver(.closed(refused: true))
+                    return
                 }
-                do {
-                    let (bytes, _) = try await URLSession.shared.bytes(for: request)
-                    for try await line in bytes.lines {
-                        if Task.isCancelled { return }
-                        guard line.hasPrefix("data:") else { continue }
-                        let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
-                        guard !payload.isEmpty, let data = payload.data(using: .utf8) else { continue }
-                        do {
-                            let item = try JSONDecoder().decode(LiveBroadcastItem.self, from: data)
-                            onItem(item)
-                        } catch {
-                            NSLog("[Orbital] live push: unparseable event: %@", String(describing: error))
-                        }
+                let (ticketData, ticketResponse) = try await URLSession.shared.data(for: mint)
+                guard let status = (ticketResponse as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else {
+                    deliver(.closed(refused: true))
+                    return
+                }
+                let ticket = try JSONDecoder().decode(Ticket.self, from: ticketData).ticket
+                var query = [URLQueryItem(name: "clientId", value: clientId), URLQueryItem(name: "ticket", value: ticket)]
+                if let since = since { query.append(URLQueryItem(name: "since", value: since)) }
+                guard let open = request("/api/events", query, method: "GET") else {
+                    deliver(.closed(refused: true))
+                    return
+                }
+                let (bytes, response) = try await URLSession.shared.bytes(for: open)
+                guard let streamStatus = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(streamStatus) else {
+                    deliver(.closed(refused: true))
+                    return
+                }
+                opened = true
+                deliver(.opened)
+                var line: [UInt8] = []
+                var id: String?
+                var data: String?
+                for try await byte in bytes {
+                    if byte != UInt8(ascii: "\n") {
+                        line.append(byte)
+                        continue
                     }
-                } catch {
-                    NSLog("[Orbital] live push: stream error: %@", String(describing: error))
+                    if line.last == UInt8(ascii: "\r") { line.removeLast() }
+                    let text = String(decoding: line, as: UTF8.self)
+                    line.removeAll(keepingCapacity: true)
+                    if text.isEmpty {
+                        if let frame = data, !frame.isEmpty { deliver(.frame(id: id, data: frame)) }
+                        id = nil
+                        data = nil
+                    } else if text.hasPrefix("id:") {
+                        let raw = text.dropFirst(3)
+                        id = String(raw.hasPrefix(" ") ? raw.dropFirst() : raw)
+                    } else if text.hasPrefix("data:") {
+                        let raw = text.dropFirst(5)
+                        let chunk = String(raw.hasPrefix(" ") ? raw.dropFirst() : raw)
+                        data = data.map { "\($0)\n\(chunk)" } ?? chunk
+                    }
                 }
-                if Task.isCancelled { return }
-                try? await Task.sleep(nanoseconds: backoffNanos)
-                backoffNanos = min(backoffNanos * 2, 30_000_000_000)
+                deliver(.closed(refused: false))
+            } catch {
+                NSLog("[Orbital] live feed: %@", String(describing: error))
+                deliver(.closed(refused: !opened))
             }
         }
-        return LivePushSubscription(task: task)
+        stream.attach(task)
+        return stream
     }
 }

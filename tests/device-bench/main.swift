@@ -43,14 +43,22 @@ func open(_ spec: [String: Any]) throws -> OpaquePointer {
     guard let handle = orbital_kernel_init(json(spec["schema"] ?? [:]), "bench") else {
         throw NSError(domain: "bench", code: 2, userInfo: [NSLocalizedDescriptionKey: "orbital_kernel_init returned null"])
     }
+    _ = exchange(handle, ["kind": "registered", "answer": ["kind": "answered", "status": 404, "body": ""]], 0)
     return handle
+}
+
+/// Posts one message, runs at `at`, and answers the JSON array of outs the port took.
+func exchange(_ handle: OpaquePointer, _ message: [String: Any], _ at: UInt64) -> String? {
+    _ = orbital_kernel_post(handle, json(message))
+    orbital_kernel_run(handle, at)
+    return take(orbital_kernel_take(handle))
 }
 
 func runDispatch(_ id: String, _ spec: [String: Any]) throws -> [String: Any] {
     let handle = try open(spec)
     defer { orbital_kernel_destroy(handle) }
     let steps = (spec["steps"] as? [[String: Any]] ?? []).map { step in
-        (step["trait"] as? String ?? "", step["event"] as? String ?? "", json(step["payload"] ?? [:]))
+        (step["trait"] as? String ?? "", step["event"] as? String ?? "", step["payload"] ?? [:])
     }
     let events = spec["events"] as? Int ?? 0
     var latencies: [Double] = []
@@ -59,9 +67,9 @@ func runDispatch(_ id: String, _ spec: [String: Any]) throws -> [String: Any] {
     for i in 0..<events {
         let (trait, event, payload) = steps[i % steps.count]
         let start = nowMs()
-        let result = take(orbital_kernel_dispatch(handle, trait, nil, event, payload))
+        let result = exchange(handle, ["kind": "dispatch", "trait": trait, "event": event, "payload": payload], 0)
         latencies.append(nowMs() - start)
-        if result == nil || result!.hasPrefix(#"{"error""#) { errors += 1 }
+        if result == nil || result!.contains(#""kind":"failed""#) { errors += 1 }
     }
     return ["id": id, "kind": "dispatch", "dispatchMs": stats(latencies), "errors": errors]
 }
@@ -71,26 +79,20 @@ func runFrames(_ id: String, _ spec: [String: Any], sustained: Bool) throws -> [
     defer { orbital_kernel_destroy(handle) }
     let ticks = spec["ticks"] as? Int ?? 0
     let step = spec["frameStepMs"] as? Double ?? frameBudgetMs
-    for name in spec["bootTraits"] as? [String] ?? [] { _ = take(orbital_kernel_dispatch(handle, name, nil, "INIT", nil)) }
-    let declared = Int(orbital_kernel_tick_count(handle))
-    guard declared == ticks else { throw NSError(domain: "bench", code: 3, userInfo: [NSLocalizedDescriptionKey: "\(id): kernel declares \(declared) ticks, expected \(ticks)"]) }
-    _ = take(orbital_kernel_frame(handle, 0))
+    for name in spec["bootTraits"] as? [String] ?? [] { _ = exchange(handle, ["kind": "dispatch", "trait": name, "event": "INIT"], 0) }
+    _ = exchange(handle, ["kind": "wake"], 0)
     let frames = sustained ? Int.max : (spec["frames"] as? Int ?? 0)
     var kernelMs: [Double] = []
     var firstMinute: [Double] = []
     var lastMinute: [Double] = []
-    var fired = 0
     var dropped = 0
     let wallStart = nowMs()
     var i = 1
     while i <= frames {
         let virtualMs = UInt64(Double(i) * step)
         let start = nowMs()
-        let result = take(orbital_kernel_frame(handle, virtualMs))
+        _ = exchange(handle, ["kind": "wake"], virtualMs)
         let spent = nowMs() - start
-        if i == 1, let result = result, let wire = try? JSONSerialization.jsonObject(with: Data(result.utf8)) as? [String: Any] {
-            fired = (wire["fired"] as? [String: [Any]])?.values.reduce(0) { $0 + $1.count } ?? 0
-        }
         kernelMs.append(spent)
         if spent > frameBudgetMs { dropped += 1 }
         if sustained {
@@ -104,7 +106,7 @@ func runFrames(_ id: String, _ spec: [String: Any], sustained: Bool) throws -> [
         }
         i += 1
     }
-    var out: [String: Any] = ["id": id, "kind": "frame", "ticks": ticks, "firedOnFirstFrame": fired, "kernelFrameMs": stats(kernelMs), "droppedFrames": dropped, "frameBudgetMs": frameBudgetMs]
+    var out: [String: Any] = ["id": id, "kind": "frame", "ticks": ticks,"kernelFrameMs": stats(kernelMs), "droppedFrames": dropped, "frameBudgetMs": frameBudgetMs]
     if sustained { out["firstMinuteP50Ms"] = percentile(firstMinute, 50); out["lastMinuteP50Ms"] = percentile(lastMinute, 50) }
     return out
 }

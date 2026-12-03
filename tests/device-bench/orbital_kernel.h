@@ -4,8 +4,8 @@ typedef struct OrbitalKernelHandle OrbitalKernelHandle;
 
 OrbitalKernelHandle *orbital_kernel_init(const char *resolved_schema_json, const char *client_id);
 void orbital_kernel_destroy(OrbitalKernelHandle *handle);
-char *orbital_kernel_dispatch(OrbitalKernelHandle *handle, const char *trait_name, const char *entity_id, const char *event, const char *payload_json);
-char *orbital_kernel_frame(OrbitalKernelHandle *handle, uint64_t now_ms);
-int32_t orbital_kernel_tick_count(OrbitalKernelHandle *handle);
+int64_t orbital_kernel_post(OrbitalKernelHandle *handle, const char *message_json);
+void orbital_kernel_run(OrbitalKernelHandle *handle, uint64_t now_ms);
+char *orbital_kernel_take(OrbitalKernelHandle *handle);
 void orbital_kernel_free_string(char *s);
 int64_t orbital_kernel_outstanding_strings(void);
