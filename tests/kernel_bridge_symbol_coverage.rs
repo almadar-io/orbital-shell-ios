@@ -54,7 +54,7 @@ fn the_bridge_applies_frame_deltas_by_version_and_reads_no_response_entity_by_tr
     assert!(KERNEL_BRIDGE_SWIFT.contains("orbital_kernel_frames_since"));
     assert!(KERNEL_BRIDGE_SWIFT.contains("struct KernelFrameView"));
     assert!(VIEW_MODEL_SWIFT.contains("frameView.apply(delta) == .gap"));
-    assert!(VIEW_MODEL_SWIFT.contains("resyncFrames"));
+    assert!(!VIEW_MODEL_SWIFT.contains("resyncFrames"), "the client port resyncs frames (P-058 step 11, client port step 2); the view model never does");
     assert!(!VIEW_MODEL_SWIFT.contains("response.entityByTrait"));
     let response_struct = KERNEL_WIRE_SWIFT.split("struct KernelEventResponse").nth(1).unwrap().split("struct KernelFiredTick").next().unwrap();
     assert!(!response_struct.contains("entityByTrait"), "the response keeps no entityByTrait");

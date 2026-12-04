@@ -222,14 +222,17 @@ class OrbitalViewModel: ObservableObject {
         }
     }
 
-    /// Returns a host ask's answer: dispatches the event of the outcome it reached to the asking trait, with the call's
-    /// key. An ask that declared no route for the outcome fires nothing.
+    /// Returns a host ask's answer: the kernel names the dispatch its outcome starts (the rule every client host returns
+    /// its asks through). An ask that declared no route for the outcome fires nothing.
     private func returnHostAsk(_ completion: AnyCodable?, ok: [String: AnyCodable]? = nil, error: String = "", kind: String = "") {
-        guard let completion = completion?.dictValue, let trait = completion["trait"]?.stringValue else { return }
-        guard let event = (ok != nil ? completion["success"] : completion["failure"])?.stringValue else { return }
-        var payload: [String: AnyCodable] = ok ?? ["error": .string(error), "kind": .string(kind)]
-        if let key = completion["key"]?.stringValue { payload["key"] = .string(key) }
-        sendEvent(trait: trait, event: event, payload: .dict(payload), entityId: completion["entityId"]?.stringValue)
+        guard let completion = completion, let kernel = kernel else { return }
+        let outcome: AnyCodable = ok.map { .dict(["ok": .dict($0)]) } ?? .dict(["error": .string(error), "kind": .string(kind)])
+        do {
+            guard let route = try kernel.hostAskRoute(completion: completion, outcome: outcome) else { return }
+            sendEvent(trait: route.trait, event: route.event, payload: route.payload, entityId: route.entityId)
+        } catch {
+            alertMessage = String(describing: error)
+        }
     }
 
     private func apply(resolvedTheme: KernelResolvedTheme?) {

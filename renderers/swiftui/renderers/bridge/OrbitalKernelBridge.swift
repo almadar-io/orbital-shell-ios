@@ -44,6 +44,9 @@ func orbital_kernel_run(_ handle: OrbitalKernelHandleRef?, _ nowMs: UInt64)
 @_silgen_name("orbital_kernel_take")
 func orbital_kernel_take(_ handle: OrbitalKernelHandleRef?) -> UnsafeMutablePointer<CChar>?
 
+@_silgen_name("orbital_kernel_host_ask_route")
+func orbital_kernel_host_ask_route(_ handle: OrbitalKernelHandleRef?, _ completionJson: UnsafePointer<CChar>?, _ outcomeJson: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>?
+
 @_silgen_name("orbital_kernel_frames_since")
 func orbital_kernel_frames_since(_ handle: OrbitalKernelHandleRef?, _ since: UInt64) -> UnsafeMutablePointer<CChar>?
 
@@ -171,6 +174,14 @@ private struct KernelErrorWire: Decodable {
     let error: String
 }
 
+/// The dispatch a host ask's outcome starts, as the kernel names it (`orbital_kernel_host_ask_route`).
+struct KernelHostAskRoute: Decodable {
+    let trait: String
+    let entityId: String?
+    let event: String
+    let payload: AnyCodable
+}
+
 private func decodeWire<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
     do {
         return try JSONDecoder().decode(T.self, from: data)
@@ -260,6 +271,17 @@ final class OrbitalKernel {
     /// Everything the port asks of the host now, oldest first.
     func take() throws -> [KernelClientOut] {
         try decodeWire([KernelClientOut].self, from: consume(orbital_kernel_take(handle)))
+    }
+
+    /// The dispatch `outcome` (`{ ok }` or `{ error, kind }`) of a host ask starts on its declared `completion`; nil when
+    /// it declared no route for it.
+    func hostAskRoute(completion: AnyCodable, outcome: AnyCodable) throws -> KernelHostAskRoute? {
+        let completionJson = String(decoding: try JSONEncoder().encode(completion), as: UTF8.self)
+        let outcomeJson = String(decoding: try JSONEncoder().encode(outcome), as: UTF8.self)
+        let raw = completionJson.withCString { completionPtr in
+            outcomeJson.withCString { outcomePtr in orbital_kernel_host_ask_route(handle, completionPtr, outcomePtr) }
+        }
+        return try decodeWire(KernelHostAskRoute?.self, from: consume(raw))
     }
 
     /// The frame delta a painter at version `since` of this kernel's frames needs: empty when current, else a snapshot.
