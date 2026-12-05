@@ -875,6 +875,8 @@ struct KernelTransitionHop: Codable {
     let from: String
     let to: String
     let event: String
+    let owner: String
+    let crossing: Bool
     var firedArm: UInt64? = nil
     var guardResult: Bool? = nil
     let effects: [KernelHopEffect]

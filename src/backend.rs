@@ -4159,9 +4159,13 @@ mod tests {
         assert!(body.contains("try await auth.signIn(email: email, password: password)") && body.contains("try await auth.signIn(customToken: token)"));
         assert!(body.contains("case \"google\", \"emailLink\":") && body.contains("kind: \"unavailable\""));
         let ret = &vm[vm.find("private func returnHostAsk(").unwrap()..];
-        assert!(ret.contains("(ok != nil ? completion[\"success\"] : completion[\"failure\"])?.stringValue else { return }"), "an undeclared route fires nothing");
-        assert!(ret.contains("payload[\"key\"] = .string(key)"));
-        assert!(ret.contains("sendEvent(trait: trait, event: event, payload: .dict(payload), entityId: completion[\"entityId\"]?.stringValue)"));
+        let ret = &ret[..ret.find("\n    }\n").unwrap()];
+        assert!(
+            ret.contains("guard let route = try kernel.hostAskRoute(completion: completion, outcome: outcome) else { return }"),
+            "the kernel decides the route; an undeclared route fires nothing"
+        );
+        assert!(ret.contains("sendEvent(trait: route.trait, event: route.event, payload: route.payload, entityId: route.entityId)"));
+        assert!(!ret.contains("completion[\""), "the host reads nothing of the declared route itself");
     }
 
     /// `auth/consent` is answered by name on iOS: no web authentication session is wired, so it fails `unavailable` on its failure route.
