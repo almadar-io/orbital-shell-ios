@@ -440,6 +440,7 @@ struct KernelClientOutPage: Codable {
     let access: KernelPageAccessVerdict
     let ancestors: [KernelPageAncestor]
     let history: KernelHistoryStep
+    let left: [String]
 }
 
 struct KernelClientOutFolded: Codable {
