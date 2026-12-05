@@ -89,6 +89,8 @@ enum KernelClientIn: Codable {
     case onScreen(KernelClientInOnScreen)
     case viewerLocale(KernelClientInViewerLocale)
     case navigate(KernelClientInNavigate)
+    case start
+    case viewerChanged
     case back
     case location(KernelClientInLocation)
     case emit(KernelClientInEmit)
@@ -120,6 +122,8 @@ enum KernelClientIn: Codable {
         case "onScreen": self = .onScreen(try KernelClientInOnScreen(from: decoder))
         case "viewerLocale": self = .viewerLocale(try KernelClientInViewerLocale(from: decoder))
         case "navigate": self = .navigate(try KernelClientInNavigate(from: decoder))
+        case "start": self = .start
+        case "viewerChanged": self = .viewerChanged
         case "back": self = .back
         case "location": self = .location(try KernelClientInLocation(from: decoder))
         case "emit": self = .emit(try KernelClientInEmit(from: decoder))
@@ -184,6 +188,10 @@ enum KernelClientIn: Codable {
         case .navigate(let value):
             try tag.encode("navigate", forKey: .kind)
             try value.encode(to: encoder)
+        case .start:
+            try tag.encode("start", forKey: .kind)
+        case .viewerChanged:
+            try tag.encode("viewerChanged", forKey: .kind)
         case .back:
             try tag.encode("back", forKey: .kind)
         case .location(let value):
@@ -408,6 +416,7 @@ struct KernelClientOutPage: Codable {
     var label: String? = nil
     let params: AnyCodable
     let notFound: Bool
+    let hostSignIn: Bool
     let access: KernelPageAccessVerdict
     let ancestors: [KernelPageAncestor]
     let history: KernelHistoryStep
