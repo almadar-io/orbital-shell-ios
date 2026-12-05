@@ -6,7 +6,6 @@ name: {{APP_NAME}}
     deploymentTarget: "{{NATIVE_GPU_MIN_IOS}}"
     sources:
       - path: main.c
-      - path: OrbitalVideoOverlay.m
       - path: OrbitalMotion.m
       - path: {{SIGN_IN_SOURCE}}
 {{SIGN_IN_RESOURCES}}      - path: program.orb

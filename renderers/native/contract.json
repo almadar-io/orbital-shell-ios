@@ -4,5 +4,5 @@
   "library": "liborbital_shell_ios_native_host.a",
   "minIos": "16.0",
   "productionFeatureSet": "native-audio",
-  "researchFeatureSet": "native-audio,research-video"
+  "researchFeatureSet": "native-audio"
 }
