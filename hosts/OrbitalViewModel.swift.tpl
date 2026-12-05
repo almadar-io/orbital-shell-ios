@@ -531,6 +531,15 @@ class OrbitalViewModel: ObservableObject {
             }
         case .page(let page):
             show(page)
+        case .readLazy(let read):
+            // A lazy program ships in the app bundle beside the resolved program; the kernel loads what this reads.
+            let answer: KernelLazyAnswer
+            if let url = Bundle.main.resourceURL?.appendingPathComponent(read.file), let text = try? String(contentsOf: url, encoding: .utf8) {
+                answer = .read(KernelLazyAnswerRead(text: text))
+            } else {
+                answer = .unreadable(KernelLazyAnswerUnreadable(message: "\(read.file) is not in the app bundle"))
+            }
+            post(.lazyRead(KernelClientInLazyRead(ask: read.ask, answer: answer)), "read \(read.file)")
         case .folded(let folded):
             foldResponse(folded.response)
         case .done(let done):

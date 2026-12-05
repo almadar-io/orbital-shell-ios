@@ -93,6 +93,7 @@ enum KernelClientIn: Codable {
     case viewerChanged
     case back
     case location(KernelClientInLocation)
+    case lazyRead(KernelClientInLazyRead)
     case emit(KernelClientInEmit)
 
     private enum Tag: String, CodingKey {
@@ -126,6 +127,7 @@ enum KernelClientIn: Codable {
         case "viewerChanged": self = .viewerChanged
         case "back": self = .back
         case "location": self = .location(try KernelClientInLocation(from: decoder))
+        case "lazyRead": self = .lazyRead(try KernelClientInLazyRead(from: decoder))
         case "emit": self = .emit(try KernelClientInEmit(from: decoder))
         default: throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "KernelClientIn has no kind \(tag)"))
         }
@@ -196,6 +198,9 @@ enum KernelClientIn: Codable {
             try tag.encode("back", forKey: .kind)
         case .location(let value):
             try tag.encode("location", forKey: .kind)
+            try value.encode(to: encoder)
+        case .lazyRead(let value):
+            try tag.encode("lazyRead", forKey: .kind)
             try value.encode(to: encoder)
         case .emit(let value):
             try tag.encode("emit", forKey: .kind)
@@ -281,6 +286,11 @@ struct KernelClientInLocation: Codable {
     let path: String
 }
 
+struct KernelClientInLazyRead: Codable {
+    let ask: UInt64
+    let answer: KernelLazyAnswer
+}
+
 struct KernelClientInEmit: Codable {
     let event: String
     var payload: AnyCodable? = nil
@@ -289,6 +299,7 @@ struct KernelClientInEmit: Codable {
 
 enum KernelClientOut: Codable {
     case register
+    case readLazy(KernelClientOutReadLazy)
     case post(KernelClientOutPost)
     case local(KernelClientOutLocal)
     case mounted(KernelClientOutMounted)
@@ -312,6 +323,7 @@ enum KernelClientOut: Codable {
         let tag = try decoder.container(keyedBy: Tag.self).decode(String.self, forKey: .kind)
         switch tag {
         case "register": self = .register
+        case "readLazy": self = .readLazy(try KernelClientOutReadLazy(from: decoder))
         case "post": self = .post(try KernelClientOutPost(from: decoder))
         case "local": self = .local(try KernelClientOutLocal(from: decoder))
         case "mounted": self = .mounted(try KernelClientOutMounted(from: decoder))
@@ -335,6 +347,9 @@ enum KernelClientOut: Codable {
         switch self {
         case .register:
             try tag.encode("register", forKey: .kind)
+        case .readLazy(let value):
+            try tag.encode("readLazy", forKey: .kind)
+            try value.encode(to: encoder)
         case .post(let value):
             try tag.encode("post", forKey: .kind)
             try value.encode(to: encoder)
@@ -378,6 +393,11 @@ enum KernelClientOut: Codable {
             try value.encode(to: encoder)
         }
     }
+}
+
+struct KernelClientOutReadLazy: Codable {
+    let ask: UInt64
+    let file: String
 }
 
 struct KernelClientOutPost: Codable {
@@ -714,6 +734,44 @@ struct KernelHopObservation: Codable {
     let payload: AnyCodable
     let entityBefore: AnyCodable
     let entityAfter: AnyCodable
+}
+
+enum KernelLazyAnswer: Codable {
+    case read(KernelLazyAnswerRead)
+    case unreadable(KernelLazyAnswerUnreadable)
+
+    private enum Tag: String, CodingKey {
+        case kind = "kind"
+    }
+
+    init(from decoder: Decoder) throws {
+        let tag = try decoder.container(keyedBy: Tag.self).decode(String.self, forKey: .kind)
+        switch tag {
+        case "read": self = .read(try KernelLazyAnswerRead(from: decoder))
+        case "unreadable": self = .unreadable(try KernelLazyAnswerUnreadable(from: decoder))
+        default: throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "KernelLazyAnswer has no kind \(tag)"))
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var tag = encoder.container(keyedBy: Tag.self)
+        switch self {
+        case .read(let value):
+            try tag.encode("read", forKey: .kind)
+            try value.encode(to: encoder)
+        case .unreadable(let value):
+            try tag.encode("unreadable", forKey: .kind)
+            try value.encode(to: encoder)
+        }
+    }
+}
+
+struct KernelLazyAnswerRead: Codable {
+    let text: String
+}
+
+struct KernelLazyAnswerUnreadable: Codable {
+    let message: String
 }
 
 enum KernelLegAnswer: Codable {
