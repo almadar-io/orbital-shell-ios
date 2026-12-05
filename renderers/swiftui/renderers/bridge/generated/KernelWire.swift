@@ -88,6 +88,9 @@ enum KernelClientIn: Codable {
     case resume
     case onScreen(KernelClientInOnScreen)
     case viewerLocale(KernelClientInViewerLocale)
+    case navigate(KernelClientInNavigate)
+    case back
+    case location(KernelClientInLocation)
     case emit(KernelClientInEmit)
 
     private enum Tag: String, CodingKey {
@@ -116,6 +119,9 @@ enum KernelClientIn: Codable {
         case "resume": self = .resume
         case "onScreen": self = .onScreen(try KernelClientInOnScreen(from: decoder))
         case "viewerLocale": self = .viewerLocale(try KernelClientInViewerLocale(from: decoder))
+        case "navigate": self = .navigate(try KernelClientInNavigate(from: decoder))
+        case "back": self = .back
+        case "location": self = .location(try KernelClientInLocation(from: decoder))
         case "emit": self = .emit(try KernelClientInEmit(from: decoder))
         default: throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "KernelClientIn has no kind \(tag)"))
         }
@@ -174,6 +180,14 @@ enum KernelClientIn: Codable {
             try value.encode(to: encoder)
         case .viewerLocale(let value):
             try tag.encode("viewerLocale", forKey: .kind)
+            try value.encode(to: encoder)
+        case .navigate(let value):
+            try tag.encode("navigate", forKey: .kind)
+            try value.encode(to: encoder)
+        case .back:
+            try tag.encode("back", forKey: .kind)
+        case .location(let value):
+            try tag.encode("location", forKey: .kind)
             try value.encode(to: encoder)
         case .emit(let value):
             try tag.encode("emit", forKey: .kind)
@@ -249,6 +263,16 @@ struct KernelClientInViewerLocale: Codable {
     var locale: String? = nil
 }
 
+struct KernelClientInNavigate: Codable {
+    let path: String
+    var params: AnyCodable? = nil
+    var crumb: String? = nil
+}
+
+struct KernelClientInLocation: Codable {
+    let path: String
+}
+
 struct KernelClientInEmit: Codable {
     let event: String
     var payload: AnyCodable? = nil
@@ -262,6 +286,7 @@ enum KernelClientOut: Codable {
     case mounted(KernelClientOutMounted)
     case awaiting(KernelClientOutAwaiting)
     case entered(KernelClientOutEntered)
+    case page(KernelClientOutPage)
     case folded(KernelClientOutFolded)
     case done(KernelClientOutDone)
     case failed(KernelClientOutFailed)
@@ -284,6 +309,7 @@ enum KernelClientOut: Codable {
         case "mounted": self = .mounted(try KernelClientOutMounted(from: decoder))
         case "awaiting": self = .awaiting(try KernelClientOutAwaiting(from: decoder))
         case "entered": self = .entered(try KernelClientOutEntered(from: decoder))
+        case "page": self = .page(try KernelClientOutPage(from: decoder))
         case "folded": self = .folded(try KernelClientOutFolded(from: decoder))
         case "done": self = .done(try KernelClientOutDone(from: decoder))
         case "failed": self = .failed(try KernelClientOutFailed(from: decoder))
@@ -315,6 +341,9 @@ enum KernelClientOut: Codable {
             try value.encode(to: encoder)
         case .entered(let value):
             try tag.encode("entered", forKey: .kind)
+            try value.encode(to: encoder)
+        case .page(let value):
+            try tag.encode("page", forKey: .kind)
             try value.encode(to: encoder)
         case .folded(let value):
             try tag.encode("folded", forKey: .kind)
@@ -370,6 +399,18 @@ struct KernelClientOutEntered: Codable {
     let input: UInt64
     let seeds: [KernelMountSeed]
     let left: [String]
+}
+
+struct KernelClientOutPage: Codable {
+    let input: UInt64
+    let path: String
+    var page: String? = nil
+    var label: String? = nil
+    let params: AnyCodable
+    let notFound: Bool
+    let access: KernelPageAccessVerdict
+    let ancestors: [KernelPageAncestor]
+    let history: KernelHistoryStep
 }
 
 struct KernelClientOutFolded: Codable {
@@ -640,6 +681,13 @@ struct KernelFramesResync: Codable {
     let since: UInt64
 }
 
+enum KernelHistoryStep: String, Codable {
+    case push = "push"
+    case replace = "replace"
+    case back = "back"
+    case keep = "keep"
+}
+
 struct KernelHopEffect: Codable {
     let type: String
     let args: [AnyCodable]
@@ -728,6 +776,55 @@ struct KernelMountedSeed: Codable {
     let event: String
     let mode: KernelDispatchMode
     let response: KernelEventResponse
+}
+
+enum KernelPageAccessVerdict: Codable {
+    case admitted(KernelPageAccessVerdictAdmitted)
+    case denied(KernelPageAccessVerdictDenied)
+    case pending
+
+    private enum Tag: String, CodingKey {
+        case verdict = "verdict"
+    }
+
+    init(from decoder: Decoder) throws {
+        let tag = try decoder.container(keyedBy: Tag.self).decode(String.self, forKey: .verdict)
+        switch tag {
+        case "admitted": self = .admitted(try KernelPageAccessVerdictAdmitted(from: decoder))
+        case "denied": self = .denied(try KernelPageAccessVerdictDenied(from: decoder))
+        case "pending": self = .pending
+        default: throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "KernelPageAccessVerdict has no verdict \(tag)"))
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var tag = encoder.container(keyedBy: Tag.self)
+        switch self {
+        case .admitted(let value):
+            try tag.encode("admitted", forKey: .verdict)
+            try value.encode(to: encoder)
+        case .denied(let value):
+            try tag.encode("denied", forKey: .verdict)
+            try value.encode(to: encoder)
+        case .pending:
+            try tag.encode("pending", forKey: .verdict)
+        }
+    }
+}
+
+struct KernelPageAccessVerdictAdmitted: Codable {
+    var viewer: String? = nil
+}
+
+struct KernelPageAccessVerdictDenied: Codable {
+    var signIn: String? = nil
+    let returnTo: String
+}
+
+struct KernelPageAncestor: Codable {
+    let path: String
+    let page: String
+    var label: String? = nil
 }
 
 struct KernelPlannedDispatch: Codable {
