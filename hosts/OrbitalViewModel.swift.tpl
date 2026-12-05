@@ -61,11 +61,19 @@ class OrbitalViewModel: ObservableObject {
     @Published var fields: [String: AnyCodable] = [:]
     /// The kernel's frames as last painted, with the version they are at (EXEC-DIST-7); `fields` mirrors them by frame key.
     private var frameView = KernelFrameView()
-    @Published var navigationPath: NavigationPath = NavigationPath() {
-        didSet { syncRoute() }
+    /// The pages the kernel opened above the first one; a swipe back pops one here and asks the kernel to go back.
+    @Published var navigationPath: [GeneratedApp.Destination] = [] {
+        didSet { followPops(from: oldValue) }
     }
-    /// The page at the root of the NavigationStack; every other page is pushed onto `navigationPath`.
-    @Published var rootRoute: String = OrbitalViewModel.startRoute
+    /// The page at the root of the NavigationStack, as the kernel answered it.
+    @Published var rootPage: KernelClientOutPage?
+    /// Every page on the stack by its destination id.
+    @Published private(set) var openedPages: [Int: KernelClientOutPage] = [:]
+    private var nextPageId = 0
+    /// True while the host applies a history step the kernel answered, so that change is not reported back.
+    private var followingKernel = false
+    /// Backs the viewer already took with a swipe: the kernel's answer to each moves nothing more.
+    private var swipedBacks = 0
     @Published var alertMessage: String?
     /// The signed-in session (`OrbitalAuth`), or nil while signed out.
     @Published var session: OrbitalAuthSession?
@@ -91,11 +99,6 @@ class OrbitalViewModel: ObservableObject {
     /// web bridge's `crypto.randomUUID()` (`useOrbitalBridge.ts`).
     private let clientId = UUID().uuidString
     private var didStart = false
-    private var didInitAllTraits = false
-    /// The traits this page has entered on the port, in entry order; a new identity is a new mount key.
-    private var enteredTraits: [String] = []
-    private var mountGeneration = 0
-    private var mountKey: String { "app#\(mountGeneration)" }
     private var feedStream: LiveFeedStream?
     private var isForeground = false
     /// What each posted input was, for its failure notice only.
@@ -104,23 +107,11 @@ class OrbitalViewModel: ObservableObject {
     private var wake: DispatchWorkItem?
     private let kernelRuns = DispatchQueue(label: "orbital.kernel.run", qos: .userInitiated, attributes: .concurrent)
 
-    private static let traitsWithInit: [String] = __TRAITS_WITH_INIT__
-    private static let gatedPageTraits: [String: [String]] = __GATED_PAGE_TRAITS__
-    /// Viewer each gated trait was last INITed for: a new viewer re-INITs it (the web keys the page by viewer).
-    private var gatedInitViewer: [String: String] = [:]
-    /// A gated page that appeared before the kernel mounted; mounted right after `initAllTraits`.
-    private var pendingGatedMount: (path: String, viewer: String)?
-    private static let knownRoutes: [String] = __KNOWN_ROUTES__
     /// Traits embedded via `@trait.X` by a sibling: indexed in `traitContent` for the splice, never a `main` owner.
     static let embeddedTraits: Set<String> = __EMBEDDED_TRAITS__
-    private static let startRoute = "__START_ROUTE__"
-    private static let notFoundRoute: String? = __NOT_FOUND_ROUTE__
-    /// The host's own sign-in route (`HOST_SIGN_IN_ROUTE`): no page declares it, `GeneratedApp` renders `OrbitalSignInView`.
-    static let hostSignInRoute = "__HOST_SIGN_IN_ROUTE__"
     /// The event name a renderer emits for a `navigatesTo` action or a nav item; the page routes it
     /// to `navigate(to:)` before kernel dispatch, as the web router hears the unscoped `UI:NAVIGATE`.
     static let navigateEvent = "NAVIGATE"
-    private var routeStack: [String] = []
     private static let eventLog = Logger(subsystem: "com.orbital", category: "dispatch")
 
     /// One owner for every `clientEffectsByTrait` entry — render-ui indexing/slot
@@ -256,33 +247,6 @@ class OrbitalViewModel: ObservableObject {
         }
     }
 
-    /// What the host's auth has resolved the viewer to be. A DEBUG launch carrying the persona
-    /// token is authenticated by it (the stored session is deliberately kept out in that case).
-    var isAuthenticated: Bool {
-        if session != nil { return true }
-#if DEBUG
-        return OrbitalViewModel.launchAuthToken() != nil
-#else
-        return false
-#endif
-    }
-
-    /// `PageAccessHost`'s `onDenied`: a gated page the viewer is not admitted to is replaced by the
-    /// app's declared `signIn` route, once it is the page on top. Without a declared route it stays empty.
-    func denyPageAccess(path: String, signIn: String) {
-        guard !signIn.isEmpty, (routeStack.last ?? rootRoute) == path else { return }
-        if routeStack.isEmpty {
-            rootRoute = signIn
-            navigationPath = NavigationPath()
-            opened(signIn)
-        } else {
-            routeStack.removeLast()
-            navigationPath.removeLast()
-            pushRoute(signIn)
-        }
-        syncRoute()
-    }
-
 #if DEBUG
     /// The persona's ID token: a DEBUG build launched with `ORBITAL_AUTH_TOKEN` sends it as
     /// `Authorization: Bearer` on every request. Release builds never read it.
@@ -343,12 +307,9 @@ class OrbitalViewModel: ObservableObject {
                 self.restoreSession()
                 self.postKept()
                 self.post(.feedStart, "feed start")
-                self.initAllTraits()
+                self.openFirstPage()
                 self.applyForeground()
                 self.isReady = true
-#if DEBUG
-                self.openInitialRouteIfRequested()
-#endif
             }
         }
     }
@@ -378,9 +339,7 @@ class OrbitalViewModel: ObservableObject {
         guard identityChanged, reinit, isReady else { return }
         post(.feedStop, "feed stop")
         post(.feedStart, "feed start")
-        mountGeneration += 1
-        didInitAllTraits = false
-        initAllTraits()
+        post(.viewerChanged, "viewer changed")
     }
 
     /// `scenePhase == .active`: the tick clock runs only while the app is foregrounded.
@@ -416,29 +375,15 @@ class OrbitalViewModel: ObservableObject {
         states[trait] = kernel.state(of: trait, entityId: nil) ?? "idle"
     }
 
-    /// The ONE navigation entry: the kernel `navigate` effect and a renderer's NAVIGATE event both
-    /// land here. A path no page declares renders nothing (`default: EmptyView()`) and is logged.
-    func navigate(to path: String) {
-        if !OrbitalViewModel.knownRoutes.contains(path) && path != OrbitalViewModel.hostSignInRoute {
-            OrbitalViewModel.eventLog.error("navigate to undeclared route \(path, privacy: .public)")
-            if let notFound = OrbitalViewModel.notFoundRoute {
-                pushRoute(notFound, opening: path)
-                return
-            }
-        }
-        pushRoute(path)
+    /// The ONE navigation entry: the kernel `navigate` effect and a renderer's NAVIGATE event both land here. The kernel
+    /// resolves the path, decides its access, opens and mounts it, and answers the page to render.
+    func navigate(to path: String, params: AnyCodable? = nil, crumb: String? = nil) {
+        post(.navigate(KernelClientInNavigate(path: path, params: params, crumb: crumb)), "navigate \(path)")
     }
 
-    /// Shows `path`; the kernel is told the route that was asked for, never the page shown in its place.
-    private func pushRoute(_ path: String, opening asked: String? = nil) {
-        routeStack.append(path)
-        navigationPath.append(GeneratedApp.Destination.route(path))
-        opened(asked ?? path)
-    }
-
-    /// Every navigation tells the kernel the route it opens; the kernel decides what that posts (EXEC-SEED-2).
-    private func opened(_ route: String) {
-        post(.mount(KernelClientInMount(route: route, seeds: [])), "open \(route)")
+    /// The kernel returns to the page before the open one (`navigate-back`).
+    func navigateBack() {
+        post(.back, "back")
     }
 
     /// Routes a renderer-dispatched NAVIGATE envelope (`actionPayload.url`) to `navigate(to:)`.
@@ -450,47 +395,53 @@ class OrbitalViewModel: ObservableObject {
         navigate(to: url)
     }
 
-    private func syncRoute() {
-        if navigationPath.count < routeStack.count {
-            routeStack.removeLast(routeStack.count - navigationPath.count)
-        }
-    }
-
-    /// Mirrors `ClientKernel`/`ClientCore::init_all_traits_blocking`: `INIT`
-    /// every trait that declares one, once, in declaration order, so every
-    /// `@trait.X` peer's content is indexed before any page reads it.
-    /// Idempotent — a page's own `onAppear` only seeds its state
-    /// (`initTrait`), never a second `INIT`.
-    func initAllTraits() {
-        guard !didInitAllTraits else { return }
-        didInitAllTraits = true
-        enteredTraits = OrbitalViewModel.traitsWithInit
-        post(.enter(KernelClientInEnter(mountKey: mountKey, traits: enteredTraits)), "enter")
-        for trait in OrbitalViewModel.traitsWithInit { initTrait(trait: trait) }
-        post(.mount(KernelClientInMount(seeds: OrbitalViewModel.traitsWithInit.map { KernelMountSeed(trait: $0, event: .INIT) })), "mount")
-        if let gated = pendingGatedMount {
-            pendingGatedMount = nil
-            mountGatedPage(path: gated.path, viewer: gated.viewer)
-        }
-    }
-
-    /// Mount a gated page's circuit for an authenticated `viewer` — the twin of the web
-    /// `PageAccessHost` mounting the page only once its viewer is authenticated. Its gated-only
-    /// traits join the mount and INIT once per viewer.
-    func mountGatedPage(path: String, viewer: String) {
-        guard didInitAllTraits else {
-            pendingGatedMount = (path, viewer)
+    /// Opens the app: the kernel's first page, or (a DEBUG launch) `ORBITAL_INITIAL_ROUTE`, which the kernel answers
+    /// as a replace of the first entry, as a web `page.goto` replaces the page.
+    private func openFirstPage() {
+#if DEBUG
+        if let route = ProcessInfo.processInfo.environment["ORBITAL_INITIAL_ROUTE"], !route.isEmpty {
+            navigate(to: route)
             return
         }
-        let pending = (OrbitalViewModel.gatedPageTraits[path] ?? []).filter { gatedInitViewer[$0] != viewer }
-        if pending.isEmpty { return }
-        enteredTraits += pending.filter { !enteredTraits.contains($0) }
-        post(.enter(KernelClientInEnter(mountKey: mountKey, traits: enteredTraits)), "enter \(path)")
-        for trait in pending {
-            gatedInitViewer[trait] = viewer
-            initTrait(trait: trait)
+#endif
+        post(.start, "start")
+    }
+
+    /// Applies the history step of a page the kernel opened: a push adds a destination, a back removes one (unless the
+    /// viewer's swipe already did), and a replace or keep repaints the page on top.
+    private func show(_ page: KernelClientOutPage) {
+        followingKernel = true
+        defer { followingKernel = false }
+        switch page.history {
+        case .push:
+            nextPageId += 1
+            openedPages[nextPageId] = page
+            navigationPath.append(.page(nextPageId))
+            return
+        case .back:
+            if swipedBacks > 0 {
+                swipedBacks -= 1
+            } else if !navigationPath.isEmpty {
+                navigationPath.removeLast()
+            }
+        case .replace, .keep:
+            break
         }
-        post(.mount(KernelClientInMount(seeds: pending.map { KernelMountSeed(trait: $0, event: .INIT) })), "mount \(path)")
+        if case .page(let id)? = navigationPath.last {
+            openedPages[id] = page
+        } else {
+            rootPage = page
+        }
+    }
+
+    /// A swipe back popped destinations the kernel did not: each is one `back` the kernel is asked for.
+    private func followPops(from old: [GeneratedApp.Destination]) {
+        guard navigationPath.count < old.count else { return }
+        for case .page(let id) in old.dropFirst(navigationPath.count) { openedPages.removeValue(forKey: id) }
+        guard !followingKernel else { return }
+        let popped = old.count - navigationPath.count
+        swipedBacks += popped
+        for _ in 0..<popped { navigateBack() }
     }
 
     /// The ONLY dispatch entry point — every control's event routes through here into the client port. A call before
@@ -578,9 +529,8 @@ class OrbitalViewModel: ObservableObject {
             if !entered.left.isEmpty {
                 OrbitalViewModel.eventLog.info("left the page: \(entered.left.joined(separator: ", "), privacy: .public)")
             }
-            if !entered.seeds.isEmpty {
-                post(.mount(KernelClientInMount(seeds: entered.seeds)), "mount entered")
-            }
+        case .page(let page):
+            show(page)
         case .folded(let folded):
             foldResponse(folded.response)
         case .done(let done):
@@ -692,26 +642,6 @@ class OrbitalViewModel: ObservableObject {
         uiSlots.keys.filter(matches).forEach { uiSlots.removeValue(forKey: $0) }
         awaitingSlots.keys.filter(matches).forEach { awaitingSlots.removeValue(forKey: $0) }
     }
-
-#if DEBUG
-    /// `ORBITAL_INITIAL_ROUTE` (a debug launch) replaces the stack root with that page once the
-    /// kernel is ready, as a web `page.goto` replaces the page: no pushed destination, no back
-    /// chevron. The start route itself needs no replacement.
-    private func openInitialRouteIfRequested() {
-        guard let route = ProcessInfo.processInfo.environment["ORBITAL_INITIAL_ROUTE"], !route.isEmpty else { return }
-        if route != OrbitalViewModel.startRoute { replaceRoot(with: route) }
-    }
-
-    private func replaceRoot(with path: String) {
-        if !OrbitalViewModel.knownRoutes.contains(path) && path != OrbitalViewModel.hostSignInRoute {
-            OrbitalViewModel.eventLog.error("initial route is undeclared: \(path, privacy: .public)")
-        }
-        routeStack = []
-        rootRoute = path
-        navigationPath = NavigationPath()
-        opened(path)
-    }
-#endif
 
     private static let BASE_URL = "__BASE_URL__"
 }

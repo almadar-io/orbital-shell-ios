@@ -47,12 +47,11 @@ class EffectHandlers {
             }
         case "navigate":
             if let path = arr[1].stringValue {
-                viewModel?.navigate(to: path)
+                let params = arr[safe: 2].flatMap { $0 == .null ? nil : $0 }
+                viewModel?.navigate(to: path, params: params, crumb: arr[safe: 3]?.dictValue?["crumb"]?.stringValue)
             }
         case "navigate-back":
-            if viewModel?.navigationPath.isEmpty == false {
-                viewModel?.navigationPath.removeLast()
-            }
+            viewModel?.navigateBack()
         case "host-ask":
             // A `runsOn: client` host-port effect (`auth/sign-out`, `auth/sign-in`); the view model answers it or refuses it by name,
             // and returns the answer of one that declared routes to its fourth element's trait.
