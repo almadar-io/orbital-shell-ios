@@ -10,7 +10,7 @@
 
 <p align="center"><sub>Part of <a href="https://github.com/almadar-io/orb"><b>Orb</b></a>: a programming language of composable state machines. <a href="https://orb.almadar.io">orb.almadar.io</a></sub></p>
 
-The iOS shell turns a compiled Orbital program into an iOS app project whose UI is Rasm, drawn natively on the GPU through `orbital-canvas` (`orb compile --shell ios --renderer native-gpu`). The SwiftUI renderer pack below (still the default renderer) has limited support and may be retired. It carries the iOS project template and the generated SwiftUI renderer pack, and links the Almadar kernel and canvas as a static library.
+The iOS shell turns a compiled Orbital program into an iOS app project whose UI is Rasm, drawn natively on the GPU through `orbital-canvas`; that is its only renderer (the SwiftUI renderer pack was archived on 2026-12-05). It copies the native template and links the prebuilt native GPU library, which carries the Almadar kernel and canvas.
 
 ## Where this fits
 
@@ -27,31 +27,27 @@ The iOS shell turns a compiled Orbital program into an iOS app project whose UI 
 
 ## Quick start
 
-Build the kernel library once, from the `orbital-rust` workspace, then generate and build the app:
+Build the native GPU bundle once from the `orbital-rust` workspace, then generate and build the app:
 
 ```bash
-make ios-lib            # in orbital-rust: builds liborbital_ffi.a for aarch64-apple-ios-sim
-orb compile <program.orb> --shell ios -o <out-dir>
-cd <out-dir> && CARGO_BUILD_DIR=<orbital-rust>/target ./orb-build.sh
+make ios-native-gpu-bundle      # in orbital-rust: target/native-gpu/ios/
+ORBITAL_NATIVE_GPU_LIB_DIR=<orbital-rust>/target/native-gpu orb compile <program.orb> --shell ios -o <out-dir>
+cd <out-dir> && ./orb-build.sh
 ```
 
-`make ios-lib-device` builds the device library (`aarch64-apple-ios`). In `orbital-rust`, `make ios-run ORB=<program.orb> OUT=<dir>` runs the compile and `orb-build.sh --run` together.
+`--backend-url <url>` points the app at a server instead of its embedded kernel.
 
 ## How `orb compile --shell ios` uses it
 
-`orb` runs the `orb-shell-ios` program. It needs the resolved program and the installed `swiftui` renderer pack, copies `templates/ios-shell` (`project.yml`, `Info.plist`, `Sources/`, `orb-build.sh`), and generates the Swift sources; it then validates the project structure and layout. The next step it reports is `./orb-build.sh`.
-
-The generated app runs the same kernel as every other host, through `orbital-ffi`: `orb-build.sh` requires `CARGO_BUILD_DIR` to point at the Cargo target directory holding `aarch64-apple-ios-sim/release/liborbital_ffi.a`, which `make ios-lib` in `orbital-rust` produces (and checks for the kernel and canvas symbols).
+`orb` runs the `orb-shell-ios` program. It needs the resolved program, copies `renderers/native/template`, writes the program, the language data and `native-host.json`, and links the library from a bundle whose `manifest.json` (contract, shell version, feature set, SHA-256) `orbital-core` checks.
 
 ## Layout
 
 | Path | Contents |
 |---|---|
-| `src/` | The crate: backend, pack, shell, `orb-shell-ios` program |
-| `templates/ios-shell/` | Xcode project scaffold |
-| `renderers/swiftui/` | Generated SwiftUI renderer sources and pattern fixtures. Generated: fix the template or generator, not the output |
-| `hosts/`, `runtime/`, `core/` | Swift templates (`APIClient`, `OrbitalViewModel`, `AwaitRenders`, `EffectHandlers`, `AnyCodable`) |
-| `tests/` | Pack layout, renderer coverage, slot-role parity, kernel-bridge symbol coverage, `device-bench/` |
+| `src/` | The crate: the native GPU project writer and the `orb-shell-ios` program |
+| `renderers/native/` | The native contract, the Xcode app template and the host crate the bundle builds |
+| `tests/device-bench/` | The kernel benchmark rows on a device, over the FFI |
 
 ## Development
 
@@ -64,7 +60,6 @@ cargo test
 
 Open gaps are tracked in [Almadar_Gaps.md](Almadar_Gaps.md). Work on `main`; never create a feature branch.
 
-CI also runs `node renderers/swiftui/scripts/check-pack.mjs` before `cargo test`.
 
 ## Docs
 
