@@ -51,7 +51,7 @@ class EffectHandlers {
                 viewModel?.navigate(to: path, params: params, crumb: arr[safe: 3]?.dictValue?["crumb"]?.stringValue)
             }
         case "navigate-back":
-            viewModel?.navigateBack()
+            viewModel?.trailBack()
         case "host-ask":
             // A `runsOn: client` host-port effect (`auth/sign-out`, `auth/sign-in`); the view model answers it or refuses it by name,
             // and returns the answer of one that declared routes to its fourth element's trait.

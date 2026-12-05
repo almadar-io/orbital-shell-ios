@@ -2806,7 +2806,7 @@ mod tests {
     fn test_navigate_effect_reaches_the_kernel() {
         let content = generate_effect_handlers_file().content;
         assert!(content.contains("viewModel?.navigate(to: path, params: params, crumb:"));
-        assert!(content.contains("case \"navigate-back\":\n            viewModel?.navigateBack()"));
+        assert!(content.contains("case \"navigate-back\":\n            viewModel?.trailBack()"));
         assert!(!content.contains("navigationPath"));
         let vm = generate_view_model_file(&OirModule::new("TestApp", "1.0.0")).content;
         assert!(vm.contains(r#"post(.navigate(KernelClientInNavigate(path: path, params: params, crumb: crumb)), "navigate \(path)")"#));

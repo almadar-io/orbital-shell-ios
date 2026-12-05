@@ -91,7 +91,11 @@ enum KernelClientIn: Codable {
     case navigate(KernelClientInNavigate)
     case start
     case viewerChanged
+    case credential(KernelClientInCredential)
     case back
+    case navigateBack
+    case navLabel(KernelClientInNavLabel)
+    case navItems(KernelClientInNavItems)
     case location(KernelClientInLocation)
     case lazyRead(KernelClientInLazyRead)
     case emit(KernelClientInEmit)
@@ -125,7 +129,11 @@ enum KernelClientIn: Codable {
         case "navigate": self = .navigate(try KernelClientInNavigate(from: decoder))
         case "start": self = .start
         case "viewerChanged": self = .viewerChanged
+        case "credential": self = .credential(try KernelClientInCredential(from: decoder))
         case "back": self = .back
+        case "navigateBack": self = .navigateBack
+        case "navLabel": self = .navLabel(try KernelClientInNavLabel(from: decoder))
+        case "navItems": self = .navItems(try KernelClientInNavItems(from: decoder))
         case "location": self = .location(try KernelClientInLocation(from: decoder))
         case "lazyRead": self = .lazyRead(try KernelClientInLazyRead(from: decoder))
         case "emit": self = .emit(try KernelClientInEmit(from: decoder))
@@ -194,8 +202,19 @@ enum KernelClientIn: Codable {
             try tag.encode("start", forKey: .kind)
         case .viewerChanged:
             try tag.encode("viewerChanged", forKey: .kind)
+        case .credential(let value):
+            try tag.encode("credential", forKey: .kind)
+            try value.encode(to: encoder)
         case .back:
             try tag.encode("back", forKey: .kind)
+        case .navigateBack:
+            try tag.encode("navigateBack", forKey: .kind)
+        case .navLabel(let value):
+            try tag.encode("navLabel", forKey: .kind)
+            try value.encode(to: encoder)
+        case .navItems(let value):
+            try tag.encode("navItems", forKey: .kind)
+            try value.encode(to: encoder)
         case .location(let value):
             try tag.encode("location", forKey: .kind)
             try value.encode(to: encoder)
@@ -265,6 +284,7 @@ struct KernelClientInLeave: Codable {
 struct KernelClientInKept: Codable {
     var identity: KernelFrameIdentity? = nil
     var locale: String? = nil
+    var trails: [String: [KernelTrailEntry]]? = nil
 }
 
 struct KernelClientInOnScreen: Codable {
@@ -280,6 +300,18 @@ struct KernelClientInNavigate: Codable {
     let path: String
     var params: AnyCodable? = nil
     var crumb: String? = nil
+}
+
+struct KernelClientInCredential: Codable {
+    let credential: KernelHostCredential
+}
+
+struct KernelClientInNavLabel: Codable {
+    let label: String
+}
+
+struct KernelClientInNavItems: Codable {
+    let items: [KernelNavItem]
 }
 
 struct KernelClientInLocation: Codable {
@@ -313,6 +345,8 @@ enum KernelClientOut: Codable {
     case openFeed(KernelClientOutOpenFeed)
     case closeFeed
     case keepIdentity(KernelClientOutKeepIdentity)
+    case keepTrails(KernelClientOutKeepTrails)
+    case trail(KernelClientOutTrail)
     case keepLocale(KernelClientOutKeepLocale)
 
     private enum Tag: String, CodingKey {
@@ -337,6 +371,8 @@ enum KernelClientOut: Codable {
         case "openFeed": self = .openFeed(try KernelClientOutOpenFeed(from: decoder))
         case "closeFeed": self = .closeFeed
         case "keepIdentity": self = .keepIdentity(try KernelClientOutKeepIdentity(from: decoder))
+        case "keepTrails": self = .keepTrails(try KernelClientOutKeepTrails(from: decoder))
+        case "trail": self = .trail(try KernelClientOutTrail(from: decoder))
         case "keepLocale": self = .keepLocale(try KernelClientOutKeepLocale(from: decoder))
         default: throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "KernelClientOut has no kind \(tag)"))
         }
@@ -387,6 +423,12 @@ enum KernelClientOut: Codable {
             try tag.encode("closeFeed", forKey: .kind)
         case .keepIdentity(let value):
             try tag.encode("keepIdentity", forKey: .kind)
+            try value.encode(to: encoder)
+        case .keepTrails(let value):
+            try tag.encode("keepTrails", forKey: .kind)
+            try value.encode(to: encoder)
+        case .trail(let value):
+            try tag.encode("trail", forKey: .kind)
             try value.encode(to: encoder)
         case .keepLocale(let value):
             try tag.encode("keepLocale", forKey: .kind)
@@ -441,6 +483,7 @@ struct KernelClientOutPage: Codable {
     let ancestors: [KernelPageAncestor]
     let history: KernelHistoryStep
     let left: [String]
+    let trail: [KernelCrumb]
 }
 
 struct KernelClientOutFolded: Codable {
@@ -477,8 +520,22 @@ struct KernelClientOutKeepIdentity: Codable {
     var identity: KernelFrameIdentity? = nil
 }
 
+struct KernelClientOutKeepTrails: Codable {
+    let trails: [String: [KernelTrailEntry]]
+}
+
+struct KernelClientOutTrail: Codable {
+    let input: UInt64
+    let trail: [KernelCrumb]
+}
+
 struct KernelClientOutKeepLocale: Codable {
     var locale: String? = nil
+}
+
+struct KernelCrumb: Codable {
+    let href: String
+    let label: String
 }
 
 struct KernelDeliveryRecord: Codable {
@@ -737,6 +794,12 @@ struct KernelHopObservation: Codable {
     let entityAfter: AnyCodable
 }
 
+enum KernelHostCredential: String, Codable {
+    case restoring = "restoring"
+    case held = "held"
+    case absent = "absent"
+}
+
 enum KernelLazyAnswer: Codable {
     case read(KernelLazyAnswerRead)
     case unreadable(KernelLazyAnswerUnreadable)
@@ -844,6 +907,11 @@ struct KernelMountedSeed: Codable {
     let event: String
     let mode: KernelDispatchMode
     let response: KernelEventResponse
+}
+
+struct KernelNavItem: Codable {
+    let href: String
+    let label: String
 }
 
 enum KernelPageAccessVerdict: Codable {
@@ -1022,6 +1090,13 @@ struct KernelStatefulLegWire: Codable {
     let orbital: String
     let leg: KernelEventRequest
     let awaiting: [KernelAwaitingTrait]
+}
+
+struct KernelTrailEntry: Codable {
+    let href: String
+    let page: String
+    var label: String? = nil
+    var pageLabel: String? = nil
 }
 
 struct KernelTraitFrom: Codable {

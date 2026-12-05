@@ -339,7 +339,13 @@ class OrbitalViewModel: ObservableObject {
         guard identityChanged, reinit, isReady else { return }
         post(.feedStop, "feed stop")
         post(.feedStart, "feed start")
+        postCredential(next)
         post(.viewerChanged, "viewer changed")
+    }
+
+    /// Tells the kernel whether a credential is held; it decides each signed-in page's access from that.
+    private func postCredential(_ session: OrbitalAuthSession?) {
+        post(.credential(KernelClientInCredential(credential: session != nil ? .held : .absent)), "credential")
     }
 
     /// `scenePhase == .active`: the tick clock runs only while the app is foregrounded.
@@ -381,9 +387,14 @@ class OrbitalViewModel: ObservableObject {
         post(.navigate(KernelClientInNavigate(path: path, params: params, crumb: crumb)), "navigate \(path)")
     }
 
-    /// The kernel returns to the page before the open one (`navigate-back`).
+    /// The kernel returns to the page visited before the open one (a swipe back).
     func navigateBack() {
         post(.back, "back")
+    }
+
+    /// The kernel opens the entry before the open page in its orbital's trail (`navigate-back`).
+    func trailBack() {
+        post(.navigateBack, "navigate-back")
     }
 
     /// Routes a renderer-dispatched NAVIGATE envelope (`actionPayload.url`) to `navigate(to:)`.
@@ -398,6 +409,7 @@ class OrbitalViewModel: ObservableObject {
     /// Opens the app: the kernel's first page, or (a DEBUG launch) `ORBITAL_INITIAL_ROUTE`, which the kernel answers
     /// as a replace of the first entry, as a web `page.goto` replaces the page.
     private func openFirstPage() {
+        postCredential(session)
 #if DEBUG
         if let route = ProcessInfo.processInfo.environment["ORBITAL_INITIAL_ROUTE"], !route.isEmpty {
             navigate(to: route)
@@ -565,6 +577,9 @@ class OrbitalViewModel: ObservableObject {
             }
         case .keepLocale(let keep):
             if let locale = keep.locale { Self.kept.set(locale, forKey: Self.keptLocale) } else { Self.kept.removeObject(forKey: Self.keptLocale) }
+        case .keepTrails, .trail:
+            // The port lives as long as the app's process, and so do its trails.
+            break
         case .openFeed(let open):
             openFeed(since: open.since)
         case .closeFeed:
