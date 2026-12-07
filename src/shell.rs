@@ -5,33 +5,7 @@ use orbital_core_base::str_utils::{split_to_pascal_case, to_title_case};
 use std::path::Path;
 
 pub(crate) fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), ShellError> {
-    if !dst.exists() {
-        std::fs::create_dir_all(dst)?;
-    }
-
-    for entry in std::fs::read_dir(src)? {
-        let entry = entry?;
-        let src_path = entry.path();
-        let dst_path = dst.join(entry.file_name());
-        let file_name = entry.file_name();
-        let file_name_str = file_name.to_string_lossy();
-
-        if file_name_str == "generated"
-            || file_name_str == "build"
-            || file_name_str == "DerivedData"
-            || file_name_str == ".git"
-        {
-            continue;
-        }
-
-        if src_path.is_dir() {
-            copy_dir_recursive(&src_path, &dst_path)?;
-        } else {
-            std::fs::copy(&src_path, &dst_path)?;
-        }
-    }
-
-    Ok(())
+    orbital_core_base::shell::copy_dir_skipping(src, dst, &["generated", "build", "DerivedData", ".git"])
 }
 
 pub(crate) fn build_replacements(project_name: &str) -> std::collections::HashMap<&'static str, String> {
@@ -51,31 +25,7 @@ pub(crate) fn replace_placeholders_in_dir(
     dir: &Path,
     replacements: &std::collections::HashMap<&str, String>,
 ) -> Result<(), ShellError> {
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        if path.is_dir() {
-            replace_placeholders_in_dir(&path, replacements)?;
-            continue;
-        }
-
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-        let is_text = matches!(
-            ext,
-            "swift" | "yml" | "yaml" | "json" | "plist" | "md" | "txt" | "sh" | "xcconfig"
-        );
-        if !is_text {
-            continue;
-        }
-
-        let content = std::fs::read_to_string(&path)?;
-        let mut updated = content;
-        for (placeholder, value) in replacements {
-            updated = updated.replace(placeholder, value);
-        }
-        std::fs::write(&path, updated)?;
-    }
-    Ok(())
+    orbital_core_base::shell::replace_placeholders_in_dir(dir, replacements, &["swift", "yml", "yaml", "json", "plist", "md", "txt", "sh", "xcconfig"])
 }
 
 /// A bundle id holds only ASCII letters, digits, hyphens and dots; Apple's signing refuses an underscore.
@@ -113,5 +63,27 @@ mod tests {
     fn test_to_package_name() {
         assert_eq!(to_package_name("My-App"), "my_app");
         assert_eq!(to_package_name("hello world"), "hello_world");
+    }
+
+    fn temp_dir(label: &str) -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        std::env::temp_dir().join(format!("orbital_ios_shell_test_{label}_{}_{nanos}", std::process::id()))
+    }
+
+    #[test]
+    fn the_template_copy_leaves_out_derived_data_and_fills_swift_placeholders() {
+        let src = temp_dir("copy_src");
+        let out = temp_dir("copy_out");
+        std::fs::create_dir_all(src.join("DerivedData")).unwrap();
+        std::fs::create_dir_all(src.join("App")).unwrap();
+        std::fs::write(src.join("DerivedData/cache"), "x").unwrap();
+        std::fs::write(src.join("App/Main.swift"), "// {{APP_NAME}}").unwrap();
+        copy_dir_recursive(&src, &out).unwrap();
+        assert!(!out.join("DerivedData").exists());
+        let replacements = std::collections::HashMap::from([("{{APP_NAME}}", "demo".to_string())]);
+        replace_placeholders_in_dir(&out, &replacements).unwrap();
+        assert_eq!(std::fs::read_to_string(out.join("App/Main.swift")).unwrap(), "// demo");
+        let _ = std::fs::remove_dir_all(&src);
+        let _ = std::fs::remove_dir_all(&out);
     }
 }
