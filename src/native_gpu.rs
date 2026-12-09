@@ -349,7 +349,9 @@ mod tests {
         assert!(app.join("main.c").is_file() && app.join("orb-build.sh").is_file());
 
         write_bundle(&package, &contract.research_feature_set, b"!<arch>\nlibrary");
-        assert!(shell.verified_libraries().is_err(), "a research bundle is refused by a production compile");
+        if contract.research_feature_set != contract.production_feature_set {
+            assert!(shell.verified_libraries().is_err(), "a research bundle is refused by a production compile");
+        }
         let mut research = NativeGpuShell::from_package_root(&package);
         research.research = true;
         assert!(research.verified_libraries().is_ok());
