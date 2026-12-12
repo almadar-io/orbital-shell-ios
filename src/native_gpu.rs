@@ -215,6 +215,8 @@ pub struct NativeGpuBackend {
     lazy: Vec<(String, String)>,
     /// The remote files the app carries (`bundle-files.json`), which `orb` downloads beside it.
     bundled: String,
+    /// The compiled themes sheet and the font files it names, which the native host paints instead of building them.
+    themes: orbital_core_base::theme::ThemeSheet,
     /// The app's GoogleService-Info.plist, shipped as a resource when sign-in is compiled in.
     firebase_config: Option<String>,
 }
@@ -225,6 +227,7 @@ impl NativeGpuBackend {
         language: String,
         backend_url: Option<&str>,
         lazy: &[orbital_core_base::shell_protocol::LazyProgram],
+        themes: orbital_core_base::theme::ThemeSheet,
     ) -> Result<Self, serde_json::Error> {
         let canonical = |schema: &OrbitalSchema| -> Result<String, serde_json::Error> {
             serde_json::to_string(&orbital_core_eval::util::canonical_json(&serde_json::to_value(schema)?))
@@ -234,7 +237,7 @@ impl NativeGpuBackend {
             .iter()
             .map(|page| Ok((page.orb_ref.clone(), canonical(&page.program)?)))
             .collect::<Result<Vec<_>, serde_json::Error>>()?;
-        let bundled = orbital_core_base::native_bundle::BundledFiles::theme_fonts(schema);
+        let bundled = orbital_core_base::native_bundle::BundledFiles::from_theme_files(&themes.files);
         let host = match backend_url {
             Some(url) => serde_json::json!({ "mode": "server", "backendUrl": url }),
             None => serde_json::json!({ "mode": "embedded" }),
@@ -245,6 +248,7 @@ impl NativeGpuBackend {
             host: serde_json::to_string(&host)?,
             lazy,
             bundled: serde_json::to_string(&bundled)?,
+            themes,
             firebase_config: None,
         })
     }
@@ -268,6 +272,8 @@ impl Backend for NativeGpuBackend {
             GeneratedFile::new("native-host.json", self.host.clone()),
             GeneratedFile::new(orbital_core_base::native_bundle::BUNDLED_FILES, self.bundled.clone()),
         ];
+        files.push(GeneratedFile::new(format!("{}", orbital_core_base::theme::THEME_SHEET_CSS_FILE), self.themes.css.clone()));
+        files.push(GeneratedFile::new(format!("{}", orbital_core_base::theme::THEME_SHEET_FILES_FILE), self.themes.files_json()));
         files.extend(self.lazy.iter().map(|(orb_ref, program)| GeneratedFile::new(orb_ref.clone(), program.clone())));
         if let Some(plist) = &self.firebase_config {
             files.push(GeneratedFile::new("GoogleService-Info.plist", plist.clone()));
@@ -279,6 +285,16 @@ impl Backend for NativeGpuBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sheet(files: &[&str]) -> orbital_core_base::theme::ThemeSheet {
+        orbital_core_base::theme::ThemeSheet {
+            css: "/* themes */".to_string(),
+            files: files.iter().map(|f| f.to_string()).collect(),
+            blocks: Vec::new(),
+            themes: Vec::new(),
+            definitions: Vec::new(),
+        }
+    }
 
     fn write_bundle(package: &Path, feature_set: &str, body: &[u8]) {
         let contract = native_gpu_contract();
@@ -364,6 +380,7 @@ mod tests {
             host: r#"{"mode":"embedded"}"#.into(),
             lazy: Vec::new(),
             bundled: r#"{"files":[]}"#.into(),
+            themes: sheet(&[]),
             firebase_config: None,
         };
         let files = backend.generate(&OirModule::new("test", "1.0.0")).files;
@@ -420,18 +437,22 @@ mod tests {
         };
         let home = program(r#"{"bodyFile":"https://fonts.test/Body.ttf"}"#, "HomePage");
         let lazy = vec![orbital_core_base::shell_protocol::LazyProgram { orb_ref: "lazy/BlogEN.orb".into(), program: program("{}", "BlogPage") }];
-        let files = NativeGpuBackend::new(&home, "{}".into(), None, &lazy).unwrap().generate(&OirModule::new("test", "1.0.0")).files;
+        let files = NativeGpuBackend::new(&home, "{}".into(), None, &lazy, sheet(&["https://fonts.test/Body.ttf"])).unwrap().generate(&OirModule::new("test", "1.0.0")).files;
         assert!(files.iter().any(|f| f.path == "lazy/BlogEN.orb" && f.content.contains("BlogPage")));
         let listed = files.iter().find(|f| f.path == "bundle-files.json").expect("bundle-files.json");
         let listed: orbital_core_base::native_bundle::BundledFiles = orbital_core_base::json_value::from_json_str(&listed.content).unwrap();
         assert_eq!(listed.files.iter().map(|f| (f.url.as_str(), f.path.as_str())).collect::<Vec<_>>(), [("https://fonts.test/Body.ttf", "fonts/0")]);
-        let plain = NativeGpuBackend::new(&program("{}", "HomePage"), "{}".into(), None, &[]).unwrap().generate(&OirModule::new("test", "1.0.0")).files;
-        assert_eq!(plain.len(), 4, "control: no lazy page, no font file, the four bundle files");
+        let plain = NativeGpuBackend::new(&program("{}", "HomePage"), "{}".into(), None, &[], sheet(&[])).unwrap().generate(&OirModule::new("test", "1.0.0")).files;
+        assert_eq!(plain.len(), 6, "control: no lazy page, no font file, the six bundle files");
+        let themes = |files: &[orbital_core_base::generate::GeneratedFile], name: &str| files.iter().find(|f| f.path == name).map(|f| f.content.clone());
+        assert_eq!(themes(&plain, "themes.css").as_deref(), Some("/* themes */"));
+        assert_eq!(themes(&plain, "themes.files.json").as_deref(), Some("[]"));
         let project = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("renderers/native/template/project.yml")).unwrap();
         for folder in ["lazy", "fonts"] {
             assert!(project.contains(&format!("- path: {folder}\n        type: folder\n        optional: true\n        buildPhase: resources")), "{folder}: {project}");
         }
         assert!(project.contains("- path: bundle-files.json\n        buildPhase: resources"), "{project}");
+        assert!(project.contains("- path: themes.css\n        buildPhase: resources"), "{project}");
         let build = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("renderers/native/template/orb-build.sh")).unwrap();
         let made = build.find("mkdir -p lazy fonts").expect("an app with no lazy page or font file still has both folders Xcode copies");
         assert!(made < build.find("xcodegen generate").unwrap(), "the folders exist before the project is generated: {build}");

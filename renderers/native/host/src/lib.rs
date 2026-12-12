@@ -46,7 +46,9 @@ pub extern "C" fn orbital_native_ios_main() {
     .expect("bundled files");
     let lazy: std::sync::Arc<dyn orbital_core::runtime::LazySource> =
         std::sync::Arc::new(orbital_core::runtime::FileLazySource::beside(&bundle_file("program.orb")));
-    let css = orbital_client_dioxus::styles::program_stylesheets(&program);
+    let css = orbital_client_dioxus::styles::compiled_stylesheets(
+        std::fs::read_to_string(bundle_file(orbital_core::runtime::theme::THEME_SHEET_CSS_FILE)).expect("bundled themes.css"),
+    );
     match host {
         NativeHost::Embedded => orbital_client_dioxus::native::start(program, Some(lazy), css, "Native App"),
         NativeHost::Server { backend_url } => {

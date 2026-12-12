@@ -16,6 +16,10 @@ name: {{APP_NAME}}
         buildPhase: resources
       - path: bundle-files.json
         buildPhase: resources
+      - path: themes.css
+        buildPhase: resources
+      - path: themes.files.json
+        buildPhase: resources
       - path: lazy
         type: folder
         optional: true

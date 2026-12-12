@@ -57,6 +57,7 @@ impl ShellProgram for IosProgram {
 
 fn generate_native_gpu(request: &GenerateRequest, output: &Path) -> Result<GenerateResponse, ShellFailure> {
     let schema = resolved(request)?;
+    let themes = orbital_core_base::theme::ThemeSheet::from_options(&request.options).map_err(|e| ShellFailure::new(CODE_BAD_REQUEST, e))?;
     let language = orbital_core_base::language_data::language_bundle_json()
         .map_err(|e| ShellFailure::new(CODE_GENERATE_FAILED, format!("load installed language bundle: {e}")))?;
     let backend_url = match request.options.get("backendUrl") {
@@ -76,7 +77,7 @@ fn generate_native_gpu(request: &GenerateRequest, output: &Path) -> Result<Gener
         }
         _ => return Err(ShellFailure::new(CODE_BAD_REQUEST, "firebaseConfig must be a file path")),
     };
-    let backend = crate::native_gpu::NativeGpuBackend::new(&schema, language, backend_url, &request.lazy)
+    let backend = crate::native_gpu::NativeGpuBackend::new(&schema, language, backend_url, &request.lazy, themes)
         .map_err(|e| ShellFailure::new(CODE_GENERATE_FAILED, format!("serialize resolved program: {e}")))?;
     let shell = crate::native_gpu::NativeGpuShell::new().map_err(|e| ShellFailure::new(CODE_GENERATE_FAILED, e.to_string()))?;
     let (backend, shell) = match firebase_config {
