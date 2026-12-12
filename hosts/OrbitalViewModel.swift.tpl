@@ -456,6 +456,15 @@ class OrbitalViewModel: ObservableObject {
 
     /// The ONE navigation entry: the kernel `navigate` effect and a renderer's NAVIGATE event both
     /// land here. A path no page declares renders nothing (`default: EmptyView()`) and is logged.
+    /// Opens an `external` navigate's address in the system browser or mail app; the app page stays.
+    func openExternal(_ address: String) {
+        guard let url = URL(string: address) else {
+            OrbitalViewModel.eventLog.error("external navigate: not an address \(address, privacy: .public)")
+            return
+        }
+        UIApplication.shared.open(url)
+    }
+
     func navigate(to path: String) {
         if !OrbitalViewModel.knownRoutes.contains(path) && path != OrbitalViewModel.hostSignInRoute {
             OrbitalViewModel.eventLog.error("navigate to undeclared route \(path, privacy: .public)")

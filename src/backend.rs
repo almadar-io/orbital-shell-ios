@@ -1920,6 +1920,16 @@ impl TargetLiteralRenderer for SwiftLiteral {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn an_external_navigate_opens_outside_the_app_and_an_app_navigate_routes() {
+        let handlers = include_str!("../runtime/EffectHandlers.swift.tpl");
+        let vm = include_str!("../hosts/OrbitalViewModel.swift.tpl");
+        assert!(handlers.contains("arr[safe: 3]?[\"external\"]?.boolValue == true"));
+        assert!(handlers.contains("viewModel?.openExternal(path)"));
+        assert!(handlers.contains("viewModel?.navigate(to: path)"), "control: an app navigate still routes");
+        assert!(vm.contains("UIApplication.shared.open(url)"));
+    }
     use super::*;
     use orbital_core_base::ir::render_default;
     use orbital_core_base::ir::{OirEvent, OirPage, OirState, OirTrait, OirTraitBinding};

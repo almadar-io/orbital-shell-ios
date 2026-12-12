@@ -47,7 +47,12 @@ class EffectHandlers {
             }
         case "navigate":
             if let path = arr[1].stringValue {
-                viewModel?.navigate(to: path)
+                // an `external` navigate leaves the app (the kernel admits only http, https and mailto here)
+                if arr[safe: 3]?["external"]?.boolValue == true {
+                    viewModel?.openExternal(path)
+                } else {
+                    viewModel?.navigate(to: path)
+                }
             }
         case "navigate-back":
             if viewModel?.navigationPath.isEmpty == false {
