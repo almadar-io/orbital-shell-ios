@@ -230,7 +230,7 @@ impl NativeGpuBackend {
         themes: orbital_core_base::theme::ThemeSheet,
     ) -> Result<Self, serde_json::Error> {
         let canonical = |schema: &OrbitalSchema| -> Result<String, serde_json::Error> {
-            serde_json::to_string(&orbital_core_eval::util::canonical_json(&serde_json::to_value(schema)?))
+            orbital_core_base::json_value::program_document(schema).map_err(<serde_json::Error as serde::ser::Error>::custom)
         };
         let program = canonical(schema)?;
         let lazy = lazy
@@ -386,7 +386,7 @@ mod tests {
         let files = backend.generate(&OirModule::new("test", "1.0.0")).files;
         assert_eq!(
             files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(),
-            ["program.orb", "language.json", "native-host.json", "bundle-files.json"]
+            ["program.orb", "language.json", "native-host.json", "bundle-files.json", "themes.css", "themes.files.json"]
         );
         std::fs::remove_dir_all(root).unwrap();
     }
