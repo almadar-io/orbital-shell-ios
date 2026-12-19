@@ -55,6 +55,7 @@ struct KernelBusEventSource: Codable {
     var originClientId: String? = nil
     var pendingKey: String? = nil
     var persistSuccess: Bool? = nil
+    var persistBefore: Bool? = nil
     var instanceKey: String? = nil
 }
 
