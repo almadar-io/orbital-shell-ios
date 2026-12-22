@@ -1,5 +1,6 @@
 use orbital_core_base::generate::{Backend, GeneratedFile, GeneratedOutput};
 use orbital_core_base::ir::OirModule;
+use orbital_core_base::native_bundle::NativeBundle;
 use orbital_core_base::schema::OrbitalSchema;
 use orbital_core_base::shell::{Shell, ShellError};
 use serde::Deserialize;
@@ -208,15 +209,7 @@ impl NativeGpuShell {
 }
 
 pub struct NativeGpuBackend {
-    program: String,
-    language: String,
-    host: String,
-    /// Each lazy page's program (EXEC-LOAD-2) and its file beside `program.orb`.
-    lazy: Vec<(String, String)>,
-    /// The remote files the app carries (`bundle-files.json`), which `orb` downloads beside it.
-    bundled: String,
-    /// The compiled themes sheet and the font files it names, which the native host paints instead of building them.
-    themes: orbital_core_base::theme::ThemeSheet,
+    bundle: NativeBundle,
     /// The app's GoogleService-Info.plist, shipped as a resource when sign-in is compiled in.
     firebase_config: Option<String>,
 }
@@ -229,26 +222,8 @@ impl NativeGpuBackend {
         lazy: &[orbital_core_base::shell_protocol::LazyProgram],
         themes: orbital_core_base::theme::ThemeSheet,
     ) -> Result<Self, serde_json::Error> {
-        let canonical = |schema: &OrbitalSchema| -> Result<String, serde_json::Error> {
-            orbital_core_base::json_value::program_document(schema).map_err(<serde_json::Error as serde::ser::Error>::custom)
-        };
-        let program = canonical(schema)?;
-        let lazy = lazy
-            .iter()
-            .map(|page| Ok((page.orb_ref.clone(), canonical(&page.program)?)))
-            .collect::<Result<Vec<_>, serde_json::Error>>()?;
-        let bundled = orbital_core_base::native_bundle::BundledFiles::from_theme_files(&themes.files);
-        let host = match backend_url {
-            Some(url) => serde_json::json!({ "mode": "server", "backendUrl": url }),
-            None => serde_json::json!({ "mode": "embedded" }),
-        };
         Ok(Self {
-            program,
-            language,
-            host: serde_json::to_string(&host)?,
-            lazy,
-            bundled: serde_json::to_string(&bundled)?,
-            themes,
+            bundle: NativeBundle::new(schema, language, backend_url, lazy, themes)?,
             firebase_config: None,
         })
     }
@@ -266,15 +241,7 @@ impl Backend for NativeGpuBackend {
     }
 
     fn generate(&self, _module: &OirModule) -> GeneratedOutput {
-        let mut files = vec![
-            GeneratedFile::new("program.orb", self.program.clone()),
-            GeneratedFile::new("language.json", self.language.clone()),
-            GeneratedFile::new("native-host.json", self.host.clone()),
-            GeneratedFile::new(orbital_core_base::native_bundle::BUNDLED_FILES, self.bundled.clone()),
-        ];
-        files.push(GeneratedFile::new(format!("{}", orbital_core_base::theme::THEME_SHEET_CSS_FILE), self.themes.css.clone()));
-        files.push(GeneratedFile::new(format!("{}", orbital_core_base::theme::THEME_SHEET_FILES_FILE), self.themes.files_json()));
-        files.extend(self.lazy.iter().map(|(orb_ref, program)| GeneratedFile::new(orb_ref.clone(), program.clone())));
+        let mut files = self.bundle.files("");
         if let Some(plist) = &self.firebase_config {
             files.push(GeneratedFile::new("GoogleService-Info.plist", plist.clone()));
         }
@@ -374,15 +341,11 @@ mod tests {
         write_bundle(&package, &contract.production_feature_set, b"\x7fELF not an archive");
         assert!(shell.verified_libraries().is_err(), "control: a non-archive library is refused");
 
-        let backend = NativeGpuBackend {
-            program: "{}".into(),
-            language: "{}".into(),
-            host: r#"{"mode":"embedded"}"#.into(),
-            lazy: Vec::new(),
-            bundled: r#"{"files":[]}"#.into(),
-            themes: sheet(&[]),
-            firebase_config: None,
-        };
+        let home: OrbitalSchema = orbital_core_base::json_value::from_json_str::<OrbitalSchema>(
+            r#"{"name":"App","typeContractVersion":1,"orbitals":[{"name":"Home","entity":{"name":"Row","fields":[{"name":"id","type":"string"}]},"traits":[],"pages":[{"name":"HomePage","path":"/","traits":[]}]}]}"#,
+        )
+        .unwrap();
+        let backend = NativeGpuBackend::new(&home, "{}".into(), None, &[], sheet(&[])).unwrap();
         let files = backend.generate(&OirModule::new("test", "1.0.0")).files;
         assert_eq!(
             files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(),
