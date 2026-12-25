@@ -40,7 +40,7 @@ func json(_ value: Any) -> String {
 }
 
 func open(_ spec: [String: Any]) throws -> OpaquePointer {
-    guard let handle = orbital_kernel_init(json(spec["schema"] ?? [:]), "bench") else {
+    guard let handle = orbital_kernel_init(json(spec["schema"] ?? [:]), "bench", "whole") else {
         throw NSError(domain: "bench", code: 2, userInfo: [NSLocalizedDescriptionKey: "orbital_kernel_init returned null"])
     }
     _ = exchange(handle, ["kind": "registered", "answer": ["kind": "answered", "status": 404, "body": ""]], 0)

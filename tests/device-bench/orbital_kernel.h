@@ -2,7 +2,7 @@
 
 typedef struct OrbitalKernelHandle OrbitalKernelHandle;
 
-OrbitalKernelHandle *orbital_kernel_init(const char *resolved_schema_json, const char *client_id);
+OrbitalKernelHandle *orbital_kernel_init(const char *resolved_schema_json, const char *client_id, const char *halves);
 void orbital_kernel_destroy(OrbitalKernelHandle *handle);
 int64_t orbital_kernel_post(OrbitalKernelHandle *handle, const char *message_json);
 void orbital_kernel_run(OrbitalKernelHandle *handle, uint64_t now_ms);
