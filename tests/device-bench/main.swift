@@ -80,7 +80,7 @@ func runFrames(_ id: String, _ spec: [String: Any], sustained: Bool) throws -> [
     let ticks = spec["ticks"] as? Int ?? 0
     let step = spec["frameStepMs"] as? Double ?? frameBudgetMs
     for name in spec["bootTraits"] as? [String] ?? [] { _ = exchange(handle, ["kind": "dispatch", "trait": name, "event": "INIT"], 0) }
-    _ = exchange(handle, ["kind": "wake"], 0)
+    _ = exchange(handle, ["kind": "wake", "picture": true], 0)
     let frames = sustained ? Int.max : (spec["frames"] as? Int ?? 0)
     var kernelMs: [Double] = []
     var firstMinute: [Double] = []
@@ -91,7 +91,7 @@ func runFrames(_ id: String, _ spec: [String: Any], sustained: Bool) throws -> [
     while i <= frames {
         let virtualMs = UInt64(Double(i) * step)
         let start = nowMs()
-        _ = exchange(handle, ["kind": "wake"], virtualMs)
+        _ = exchange(handle, ["kind": "wake", "picture": true], virtualMs)
         let spent = nowMs() - start
         kernelMs.append(spent)
         if spent > frameBudgetMs { dropped += 1 }
