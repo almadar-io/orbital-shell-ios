@@ -7,7 +7,7 @@ Every open gap this repo owns lives here. This file is the source of truth; the 
 - **Codes:** new gaps use this repo's prefix `G-ORBITAL-SHELL-IOS-`. Take the "Next code" below, then bump it in the same edit. Codes are never reused or renamed.
 - **Close by deleting.** Remove the entry in the same commit as the fix.
 
-Next code: `G-ORBITAL-SHELL-IOS-009`
+Next code: `G-ORBITAL-SHELL-IOS-010`
 
 - **G-ORBITAL-SHELL-IOS-006** — The sign-in adapter reports an outcome it did not get, or none. orbital-shell-ios [mechanical] — Occurrences in `renderers/native/template/OrbitalSignIn.m`: :79-84 `signOut:nil` throws the error away and sign-out always answers success, so a person told they are signed out may still hold a session that the token listener (:30) brings back; :22-24 a failed token fetch is dropped without a log and the old bearer stays in use (no route tells the program about an identity failure nobody asked for). Reproduction: by reading; make the keychain refuse the sign-out. Fix note: orbital-shell-rust `renderers/dioxus/src/mobile_sign_in.rs` `kind_of` turns `failed` into `unavailable`. Prevention rung: (3) verifiers, a sign-out walk on the native host.
   Pillar: 3. Severity: high.
@@ -26,4 +26,6 @@ Next code: `G-ORBITAL-SHELL-IOS-009`
   Root cause: one-off.
   Evidence: finding.
   Validate-preventable: no.
-
+- **G-ORBITAL-SHELL-IOS-009** [mechanical] — The iPhone app ignores the two screen settings a page's canvas declares (`orientation`, `systemBars`; `std-rasm-surface` knobs of the same names, 2026-12-28): the renderer reads them (`orbital-shell-rust/renderers/dioxus/src/game/screen.rs`), and only Android hands them to the platform. The iOS template allows portrait only (`renderers/native/template/project.yml` `UISupportedInterfaceOrientations`), so a landscape game stays upright. Needs a `platform` module for iOS there (winit's `set_valid_orientations`, `set_prefers_status_bar_hidden`, `set_prefers_home_indicator_hidden`) and the template's list of orientations widened. Owner: orbital-shell-rust dioxus renderer and the iOS template. Reproduction: compile `game/duel/organisms/saif-side.lolo` with `--shell ios --renderer native-gpu` and open it. Prevention rung: (3) a verifier twin of the two phone hosts. Pillar: none. Severity: medium. Root cause: one-off.
+  Evidence: finding.
+  Validate-preventable: no.
