@@ -3,6 +3,13 @@ set -euo pipefail
 
 APP_NAME="{{APP_NAME}}"
 mkdir -p lazy fonts
+for packed in lib/*/*.tar.xz; do
+    library="${packed%.tar.xz}"
+    if [[ ! "${library}" -nt "${packed}" ]]; then
+        tar -xJf "${packed}" -C "$(dirname "${packed}")"
+        touch "${library}"
+    fi
+done
 xcodegen generate --spec project.yml
 
 if [[ "${1:-}" == "--device" ]]; then

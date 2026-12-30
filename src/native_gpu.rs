@@ -22,9 +22,13 @@ fn native_gpu_contract() -> NativeGpuContract {
         .expect("the bundled native GPU contract must be valid")
 }
 
-/// An iOS static library is an `ar` archive.
-fn is_static_archive(header: &[u8]) -> bool {
-    header.starts_with(b"!<arch>\n")
+/// A bundle holds each library packed (`<library>.tar.xz`); `orb-build.sh` unpacks it on the Mac that builds the app.
+fn packed(library: &str) -> String {
+    format!("{library}.tar.xz")
+}
+
+fn is_packed_library(header: &[u8]) -> bool {
+    header.starts_with(b"\xFD7zXZ\0")
 }
 
 pub struct NativeGpuShell {
@@ -55,7 +59,11 @@ impl NativeGpuShell {
                 sign_in: None,
             });
         }
-        let executable = std::env::current_exe()?;
+        Self::from_executable(&std::env::current_exe()?, research)
+    }
+
+    /// The platform package holds the binary and templates; the libraries ship once, in the sibling meta package.
+    fn from_executable(executable: &Path, research: bool) -> Result<Self, ShellError> {
         let package = executable.parent().and_then(Path::parent).ok_or_else(|| {
             ShellError::NotFound(format!(
                 "native GPU shell package beside {}",
@@ -63,6 +71,10 @@ impl NativeGpuShell {
             ))
         })?;
         let mut shell = Self::from_package_root(package);
+        shell.bundle = package
+            .parent()
+            .ok_or_else(|| ShellError::NotFound(format!("the orb-shell-ios package beside {}", package.display())))?
+            .join("orb-shell-ios/native-gpu/ios");
         shell.research = research;
         Ok(shell)
     }
@@ -88,10 +100,10 @@ impl NativeGpuShell {
             contract_version: contract.contract_version,
             shell_version: env!("CARGO_PKG_VERSION"),
             feature_set,
-            library: &contract.library,
+            library: &packed(&contract.library),
             targets: &targets,
         };
-        orbital_core_base::native_bundle::verified_libraries(&self.bundle, &expected, is_static_archive)
+        orbital_core_base::native_bundle::verified_libraries(&self.bundle, &expected, is_packed_library)
             .map_err(|e| ShellError::Template(e.to_string()))
     }
 }
@@ -164,7 +176,7 @@ impl Shell for NativeGpuShell {
         for (target, library) in libraries {
             let destination = output.join("lib").join(target);
             std::fs::create_dir_all(&destination)?;
-            std::fs::copy(library, destination.join(&contract.library))?;
+            std::fs::copy(library, destination.join(packed(&contract.library)))?;
         }
         Ok(())
     }
@@ -270,10 +282,10 @@ mod tests {
         for target in &contract.targets {
             let dir = bundle.join(target);
             std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join(&contract.library), body).unwrap();
+            std::fs::write(dir.join(packed(&contract.library)), body).unwrap();
             libraries.insert(
                 target.clone(),
-                serde_json::json!(orbital_core_base::native_bundle::file_sha256(&dir.join(&contract.library)).unwrap()),
+                serde_json::json!(orbital_core_base::native_bundle::file_sha256(&dir.join(packed(&contract.library))).unwrap()),
             );
         }
         let manifest = serde_json::json!({
@@ -286,12 +298,29 @@ mod tests {
     }
 
     #[test]
+    fn the_libraries_are_read_from_the_meta_package_beside_the_platform_package() {
+        let contract = native_gpu_contract();
+        let root = std::env::temp_dir().join(format!("orbital-ios-meta-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let scope = root.join("node_modules/@almadar");
+        let executable = scope.join("orb-shell-ios-darwin-arm64/bin/orb-shell-ios");
+        std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        write_bundle(&scope.join("orb-shell-ios"), &contract.production_feature_set, b"\xFD7zXZ\0library");
+        let shell = NativeGpuShell::from_executable(&executable, false).unwrap();
+        assert_eq!(shell.template, scope.join("orb-shell-ios-darwin-arm64/templates/ios-native-gpu"));
+        assert_eq!(shell.verified_libraries().unwrap().len(), contract.targets.len());
+        std::fs::remove_dir_all(scope.join("orb-shell-ios")).unwrap();
+        assert!(shell.verified_libraries().is_err(), "control: without the meta package there is no library");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn native_gpu_project_links_each_target_library_and_names_the_app() {
         let contract = native_gpu_contract();
         let root = std::env::temp_dir().join(format!("orbital-ios-native-gpu-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let package = root.join("package");
-        write_bundle(&package, &contract.production_feature_set, b"!<arch>\nlibrary");
+        write_bundle(&package, &contract.production_feature_set, b"\xFD7zXZ\0library");
         crate::shell::copy_dir_recursive(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("renderers/native/template"),
             &package.join("templates/ios-native-gpu"),
@@ -327,19 +356,19 @@ mod tests {
             assert!(project.contains(&format!("-framework {framework} ")), "native-audio links {framework}: {project}");
         }
         for target in &contract.targets {
-            assert_eq!(std::fs::read(app.join("lib").join(target).join(&contract.library)).unwrap(), b"!<arch>\nlibrary");
+            assert_eq!(std::fs::read(app.join("lib").join(target).join(packed(&contract.library))).unwrap(), b"\xFD7zXZ\0library");
         }
         assert!(app.join("main.c").is_file() && app.join("orb-build.sh").is_file());
 
-        write_bundle(&package, &contract.research_feature_set, b"!<arch>\nlibrary");
+        write_bundle(&package, &contract.research_feature_set, b"\xFD7zXZ\0library");
         if contract.research_feature_set != contract.production_feature_set {
             assert!(shell.verified_libraries().is_err(), "a research bundle is refused by a production compile");
         }
         let mut research = NativeGpuShell::from_package_root(&package);
         research.research = true;
         assert!(research.verified_libraries().is_ok());
-        write_bundle(&package, &contract.production_feature_set, b"\x7fELF not an archive");
-        assert!(shell.verified_libraries().is_err(), "control: a non-archive library is refused");
+        write_bundle(&package, &contract.production_feature_set, b"!<arch>\nnot packed");
+        assert!(shell.verified_libraries().is_err(), "control: a library that is not packed is refused");
 
         let home: OrbitalSchema = orbital_core_base::json_value::from_json_str::<OrbitalSchema>(
             r#"{"name":"App","typeContractVersion":1,"orbitals":[{"name":"Home","entity":{"name":"Row","fields":[{"name":"id","type":"string"}]},"traits":[],"pages":[{"name":"HomePage","path":"/","traits":[]}]}]}"#,
@@ -362,7 +391,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("orbital-ios-sign-in-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let package = root.join("package");
-        write_bundle(&package, &contract.production_feature_set, b"!<arch>\nlibrary");
+        write_bundle(&package, &contract.production_feature_set, b"\xFD7zXZ\0library");
         crate::shell::copy_dir_recursive(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("renderers/native/template"),
             &package.join("templates/ios-native-gpu"),
